@@ -142,9 +142,9 @@ A program that reads the refusal sets `BOXD_REFUSAL_JSON=1`: every exit 75 for r
 - `box stop --run <id>` ends that one detached run (a mistaken or hanging one, which holds its room meanwhile) and nothing else: the box keeps running with its files and its other runs. A run that already ended: nothing to do, exit 0. `box stop` and `box drop` refuse a box with a command running and name the run to end.
 - `box log <id> --follow` exits 129 when the run ended without an exit code: its box or the server went down under it (reboot, power loss,
   box removed). Nothing restarts such a run. A server never sleeps while a detached run or a call is going.
-- `--no-sync` skips the sync; `--pod <name>` shares one box between worktrees (the worktree that made it owns it while it exists); `box --help` lists everything.
+- `--no-sync` skips the sync; where no box exists yet it makes a new one with no source and the default options (the server says `/job/src is empty`), so `box drop` it before the real start with `--kvm`, `--vm` or `--user`; `--pod <name>` shares one box between worktrees (the worktree that made it owns it while it exists); `box --help` lists everything.
 - Boxes vanish after 30 idle minutes (a detached run keeps its box). `/job/src` and your build outputs stay; the next call recreates the box.
-- **`/job` is not an archive: the server removes whole box folders by itself.** When the worktree was deleted, after 14 days without a call, or
+- **`/job` is not an archive: the server removes whole box folders by itself.** When the worktree was deleted, after the host's keep time without a call (`keep_days=` in `box hosts`: 14 days by default, fewer on a host that shares its disk with its owner), or
   least recently used first when the server's disk is 70 % full. Pull what must last (`--pull`). Under that disk pressure unused images go too: after it, `box image push` again. The first call after a removal says
   `boxd-pod: the folder of this box was removed on <date> (<reason>); it starts empty`. Files inside a box in use are never touched: keeping
   a project's own caches small (old virtual disks, old runs) is the project's job.
@@ -157,6 +157,8 @@ A program that reads the refusal sets `BOXD_REFUSAL_JSON=1`: every exit 75 for r
   repository on your own network; pass the same `MAVEN_ARGS` into nested containers. "No route to host" for that address means the
   repository's server is off, not that the build is broken. Build outputs in your worktree folder (ignored files) survive syncs.
 - The box points the language tools at those shared caches through the environment (`CARGO_HOME`, `GOPATH`, `GOMODCACHE`, `GOCACHE`, `npm_config_cache`, `PIP_CACHE_DIR`, `MAVEN_OPTS`). A test that brings its own cache (its own Go module cache, for example) is overruled by them and can fail in a way that looks unrelated: unset the variable for that test run (`env -u GOMODCACHE -u GOPATH <command>`).
+- In a box without `--user`, `/cache` belongs to the box's root: an account you make yourself in the box (`su builder` for abuild) cannot write it ("Permission denied (os error 13)" on a `.crate` under `/cache/cargo`). Make the box with `--user`, or point that account's tools at its own home (`CARGO_HOME=/home/builder/.cargo`).
+- A checked-out git submodule is synced like the rest of the worktree (its tracked and untracked files, by its own ignore rules); one that is not checked out arrives as an empty folder: `git submodule update --init` first.
 - `/cache` keeps what a tool downloaded, not what it installed into the box with the system package manager: a tool found there (a Playwright browser under `/cache/xdg/ms-playwright`) may still need its system libraries in each new box (`playwright install-deps chromium`). "Present in `/cache`" is not "runs in this box".
 - The box can write only under `/job` and `/cache`. Never ssh to the server for builds; never build as the build account.
 

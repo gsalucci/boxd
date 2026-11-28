@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.87";
+export const VERSION = "0.4.88";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -298,10 +298,24 @@ export function plan(toplevel: string, flags: string[], argv: string[]): Plan {
 const esc = (s: string) => s.replace(/[*?[\\]/g, (c) => "\\" + c);
 export const BASE_FILTER = ["--safe-links", "--exclude=/.git", "--filter=:- .gitignore"];
 // include: paths (relative to the top folder) sent although git ignores them; a folder stands for every file under it.
+// A checked-out submodule is one entry in its parent's list, so its own files come from git run inside it
+// (`ls-files --recurse-submodules` refuses -o); one that is not checked out stays an empty folder.
+function gitFiles(dir: string, prefix = ""): string[] | undefined {
+  const ls = (...a: string[]) => spawnSync("git", ["ls-files", ...a, "-z"], { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 });
+  const files = ls("-co", "--exclude-standard"), stage = ls("-s");
+  if (files.status !== 0 || stage.status !== 0) return undefined;
+  const subs = new Set(stage.stdout.split("\0").filter((l) => l.startsWith("160000 ")).map((l) => l.slice(l.indexOf("\t") + 1)));
+  const out: string[] = [];
+  for (const f of files.stdout.split("\0").filter(Boolean)) {
+    const inner = subs.has(f) && existsSync(path.join(dir, f, ".git")) ? gitFiles(path.join(dir, f), `${prefix}${f}/`) : undefined;
+    if (inner) out.push(...inner); else out.push(prefix + f);
+  }
+  return out;
+}
 export function gitExactRules(toplevel: string, include: string[] = []): string[] {
-  const git = spawnSync("git", ["ls-files", "-co", "--exclude-standard", "-z"], { cwd: toplevel, encoding: "utf8", maxBuffer: 1 << 28 });
-  if (git.status !== 0) return [];
-  const want = new Set(git.stdout.split("\0").filter(Boolean));
+  const listed = gitFiles(toplevel);
+  if (!listed) return [];
+  const want = new Set(listed);
   for (const p of include) {
     if (!statSync(path.join(toplevel, p)).isDirectory()) { want.add(p); continue; }
     for (const e of readdirSync(path.join(toplevel, p), { recursive: true, withFileTypes: true })) if (!e.isDirectory()) want.add(path.relative(toplevel, path.join(e.parentPath, e.name)));

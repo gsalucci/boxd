@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.87
+VERSION=0.4.88
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -943,7 +943,7 @@ pod_status() {
     printf 'version=%s\tengines=%s\tcpus=%s\tload1=%s\tvm_used=%s\tvm_max=%s\tvm_room=%s\tboxes=%s\tdisk_pct=%s\tmem_free_mb=%s\timages=%s' \
         "$VERSION" "$eng" "$(nproc)" "$l1" "$used" "${vmax:-none}" "$room" "$(grep -c . <<<"$rows")" \
         "$(df --output=pcent "$WORK" | tail -1 | tr -dc 0-9)" "$mem" "$img"
-    printf '\tmem_avail_mb=%s\tgroup_mem_used_mb=%s\tgroup_mem_max_mb=%s\tvm_why=%s\tvm_fit_mb=%s\tbox_room=%s\tbox_fit_mb=%s\tbox_reserve_mb=%s\twaiting=%s\tgpus=%s\tbusy=%s\n' "${ma:--}" "$gcur" "$gmax" "$why" "$fit_mb" "$box_room" "$box_fit_mb" "$BOX_RESERVE" "$(queue_live | grep -c .)" "$(gpu_count)" "$(busy_count)"
+    printf '\tmem_avail_mb=%s\tgroup_mem_used_mb=%s\tgroup_mem_max_mb=%s\tvm_why=%s\tvm_fit_mb=%s\tbox_room=%s\tbox_fit_mb=%s\tbox_reserve_mb=%s\twaiting=%s\tgpus=%s\tbusy=%s\tkeep_days=%s\n' "${ma:--}" "$gcur" "$gmax" "$why" "$fit_mb" "$box_room" "$box_fit_mb" "$BOX_RESERVE" "$(queue_live | grep -c .)" "$(gpu_count)" "$(busy_count)" "$KEEP_DAYS"
 }
 
 # ---- The reading verbs for the dashboard: pod report, pod calls, pod log (docs/pod-contract.md). Read only like pod status:
@@ -1795,6 +1795,8 @@ pod_run() {
             [ -z "$chosen" ] || echo "boxd-pod: machine box $box: size $size chosen from its past need of $chosen MB (give --size to choose yourself)" >&2
         elif [ -n "$user" ]; then echo "boxd-pod: new container box $box: commands run as an ordinary account (--user)" >&2
         else echo "boxd-pod: new container box $box: commands run as root; an ordinary account needs --user at creation" >&2; fi
+        # A call with --no-sync where no box existed makes one with no source and the default options; a probe made that way then needed box drop before the real start with --kvm (28 Nov 2026).
+        [ -n "$(ls -A "$J/src" 2>/dev/null)" ] || echo "boxd-pod: box $box: /job/src is empty: no sync has reached this new box (a call with --no-sync makes a box when there is none); box drop removes it" >&2
         # A tool installed into the cache by one job is found by every later box (a browser put there made a skipped test run and hang, 2026-11-21).
         echo "boxd-pod: box $box: /cache is kept and shared by every box of this host (package caches, XDG_CACHE_HOME=/cache/xdg): a job finds there what earlier jobs put" >&2
         # A box made again over a kept folder (after pod stop, the idle time limit, an eviction or --recreate): /job and /cache stay, the rest of

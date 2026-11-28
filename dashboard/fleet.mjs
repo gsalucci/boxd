@@ -228,7 +228,7 @@ function alerts(inp, hosts, calls) {
             out.push({ id: id("evicted", h.name, null), kind: "evicted", severity: "warning", host: h.name, box: null, sinceAt: num(gone[0].at) * 1000, lastAt: num(gone[gone.length - 1].at) * 1000,
                 count: gone.length, title: `boxd removed ${gone.length} item${gone.length > 1 ? "s" : ""} on ${h.name} to keep it clean`,
                 detail: gone.slice(-8).map((e) => `${e.box} (${e.reason ?? "?"})`).join(", "),
-                action: "Nothing to do. A box folder goes when its worktree is gone, after 14 days without a call, or when the disk is 70 percent full; the full list is cache/evictions.log on the host." });
+                action: "Nothing to do. A box folder goes when its worktree is gone, after the host's keep time without a call (BOXD_KEEP_DAYS, 14 days by default; the reasons above name it), or when the disk reaches the host's limit (70 percent by default); the full list is cache/evictions.log on the host." });
         }
         const kills = h.kills.filter((k) => k[0] >= now - DAY);
         if (kills.length) {

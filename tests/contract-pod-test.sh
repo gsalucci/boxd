@@ -320,7 +320,7 @@ for ((i = 0; i < n; i++)); do
     want=$(j .exit); eq "$name: exit code" "$want" "$rc"
     if [ "$(j 'has("stdout")')" = true ]; then eq "$name: stdout" "$(j .stdout)" "$(cat "$T/e/out")"; fi
     if [ "$(j 'has("stdout_re")')" = true ]; then re=$(j .stdout_re); [[ $(cat "$T/e/out") =~ $re ]] && r=match || r="no match: $(cat "$T/e/out")"; eq "$name: stdout matches" match "$r"; fi
-    if [ "$(j 'has("stderr")')" = true ]; then eq "$name: stderr" "$(j .stderr | paths)" "$(grep -v "/cache is kept and shared" "$T/e/err")"; fi   # that line has its own case
+    if [ "$(j 'has("stderr")')" = true ]; then eq "$name: stderr" "$(j .stderr | paths)" "$(grep -v -e "/cache is kept and shared" -e "/job/src is empty: no sync" "$T/e/err")"; fi   # that line has its own case
     if [ "$(j 'has("stderr_re")')" = true ]; then re=$(j .stderr_re | paths); [[ $(cat "$T/e/err") =~ $re ]] && r=match || r="no match: $(cat "$T/e/err")"; eq "$name: stderr matches" match "$r"; fi
     if [ "$want" = 125 ] || [ "$want" = 75 ]; then eq "$name: one boxd-pod line on stderr" 1 "$(grep -c '^boxd-pod: ' "$T/e/err")"; fi
     if [ "$(j 'has("rsync_called_with")')" = true ]; then
@@ -885,7 +885,7 @@ eq "pod status: free memory is never below zero" mem_free_mb=0 "$(tr '\t' '\n' <
 # The three new words have the meaning and the code of the host line of pod report; mem_free_mb stays as it was.
 cg8; printf 'MemTotal: 32768000 kB\nMemAvailable: 9216000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n' > "$W/meminfo"; echo $((3 * 1048576)) > "$BOXD_CGROOT/boxd/memory.swap.current"
 CASE_ENV=(BOXD_MEMINFO="$W/meminfo"); pod "pod status"
-eq "pod status: after images come the host's available memory and the group's used and maximum" $'mem_avail_mb=9000\tgroup_mem_used_mb=3\tgroup_mem_max_mb=8192' "$(awk -F'\t' '{ print $(NF-10) "\t" $(NF-9) "\t" $(NF-8) }' "$T/e/out")"
+eq "pod status: after images come the host's available memory and the group's used and maximum" $'mem_avail_mb=9000\tgroup_mem_used_mb=3\tgroup_mem_max_mb=8192' "$(awk -F'\t' '{ print $(NF-11) "\t" $(NF-10) "\t" $(NF-9) }' "$T/e/out")"
 eq "pod status: mem_free_mb stays the group's accounting" mem_free_mb=8189 "$(tr '\t' '\n' < "$T/e/out" | grep '^mem_free_mb=')"
 pod "pod report"; eq "pod report: its host line has the same three figures as pod status" $'mem_avail_mb=9000\tgroup_mem_max_mb=8192\tgroup_mem_used_mb=3' "$(head -1 "$T/e/out" | tr '\t' '\n' | grep -E '^(mem_avail_mb|group_mem_max_mb|group_mem_used_mb)=' | paste -sd'\t')"
 # The host line has the group's swap before its last three words: memory.swap.current and memory.swap.max in megabytes, a dash when unreadable (and for `max`).
@@ -929,10 +929,10 @@ eq "container memory counts in the commitment" "75 boxd-pod: no room for another
 rm -f "$FAKE_STATE/pod-x"; pod "pod run b2 --vm --size small -- $B64"; eq "the same machines without container memory are admitted" 0 "$rc"
 cg8; ctrcg 2048 0; pod "pod run b1 --vm --size small -- $B64"; eq "container memory alone does not refuse when everything fits" 0 "$rc"
 cg8; ctrcg 1024 0; pod "pod status"; eq "pod status: no room for a large machine once a container box uses memory" vm_room=no "$(tr '\t' '\n' < "$T/e/out" | grep '^vm_room=')"
-eq "pod status: vm_why comes before vm_fit_mb and the three words of container boxes, and says why no machine fits" "vm_why=0 MB of running machines + 1024 MB used by container boxes + 8192 MB asked > 8192 MB, 100% of the 8192 MB cap" "$(awk -F'\t' '{ print $(NF-7) }' "$T/e/out")"
+eq "pod status: vm_why comes before vm_fit_mb and the three words of container boxes, and says why no machine fits" "vm_why=0 MB of running machines + 1024 MB used by container boxes + 8192 MB asked > 8192 MB, 100% of the 8192 MB cap" "$(awk -F'\t' '{ print $(NF-8) }' "$T/e/out")"
 rm -f "$FAKE_STATE/pod-x"; pod "pod status"; eq "pod status: room for a large machine on an idle cap" vm_room=yes "$(tr '\t' '\n' < "$T/e/out" | grep '^vm_room=')"
-eq "pod status: vm_why is empty when a machine fits" vm_why= "$(awk -F'\t' '{ print $(NF-7) }' "$T/e/out")"
-eq "pod status: vm_fit_mb comes before the three words of container boxes, the whole cap on an idle host" vm_fit_mb=8192 "$(awk -F'\t' '{ print $(NF-6) }' "$T/e/out")"
+eq "pod status: vm_why is empty when a machine fits" vm_why= "$(awk -F'\t' '{ print $(NF-8) }' "$T/e/out")"
+eq "pod status: vm_fit_mb comes before the three words of container boxes, the whole cap on an idle host" vm_fit_mb=8192 "$(awk -F'\t' '{ print $(NF-7) }' "$T/e/out")"
 # vm_fit_mb: the largest machine `pod run` admits (the smaller of cap minus use and the commit share minus machines minus
 # containers); the seam test runs pod run itself, with a machine of just under, exactly and just over that size.
 fitword() { pod "pod status"; tr '\t' '\n' < "$T/e/out" | sed -n 's/^vm_fit_mb=//p'; }
@@ -1045,7 +1045,7 @@ eq "a container box is created with a raised out-of-memory score" yes "$(grep -q
 ctrkill() {   # ctrkill <exit code> <oom kills before> <after>: exit code and standard error of a foreground call
     setup; mkdir -p "$BOXD_CGROOT/boxd"; printf 'oom_kill %s\n' "$2" > "$BOXD_CGROOT/boxd/memory.events"
     CASE_ENV=(FAKE_EXEC_EXIT="$1" FAKE_EXEC_CRASH="$3"); pod "pod run $box -- $B64"; CASE_ENV=()
-    echo "$rc $(grep -v -e "^boxd-pod: new " -e "/cache is kept and shared" "$T/e/err")"
+    echo "$rc $(grep -v -e "^boxd-pod: new " -e "/cache is kept and shared" -e "/job/src is empty: no sync" "$T/e/err")"
 }
 eq "container, killed by the out-of-memory killer: exit 137 and the line" "137 boxd: the command in box $box was killed (exit 137): the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)" "$(ctrkill 137 3 4)"
 eq "container, exit 137 without a kill in the cgroup: no line" "137 " "$(ctrkill 137 3 3)"
@@ -1055,8 +1055,12 @@ setup; pod "pod run $box -- $B64"
 eq "a new container box says it runs commands as root" "boxd-pod: new container box $box: commands run as root; an ordinary account needs --user at creation" "$(grep '^boxd-pod: new ' "$T/e/err")"
 eq "the creation line is not on standard output" 0 "$(grep -c 'new container box' "$T/e/out")"
 eq "a new box is told once that /cache is shared" "1 0" "$(grep -c "^boxd-pod: box $box: /cache is kept and shared by every box of this host" "$T/e/err") $(grep -c '/cache is kept and shared' "$T/e/out")"
+eq "a new box that no sync reached says its source is empty, once, on standard error" "1 0" "$(grep -c "^boxd-pod: box $box: /job/src is empty: no sync has reached this new box (a call with --no-sync makes a box when there is none); box drop removes it$" "$T/e/err") $(grep -c '/job/src is empty' "$T/e/out")"
 pod "pod run $box -- $B64"
 eq "a later call into the same box says nothing about the account" 0 "$(grep -c '^boxd-pod: new ' "$T/e/err")"
+eq "a later call says nothing about the empty source" 0 "$(grep -c '/job/src is empty' "$T/e/err")"
+setup; mkdir -p "$W/jobs/$box/src"; echo x > "$W/jobs/$box/src/main.rs"; pod "pod run $box -- $B64"
+eq "a new box whose source a sync filled says nothing about it" "1 0" "$(grep -c '^boxd-pod: new ' "$T/e/err") $(grep -c '/job/src is empty' "$T/e/err")"
 setup; pod "pod run $box --user -- $B64"
 eq "a new container box made with --user says so" "boxd-pod: new container box $box: commands run as an ordinary account (--user)" "$(grep '^boxd-pod: new ' "$T/e/err")"
 pod "pod run $box -- $B64"
@@ -1403,7 +1407,7 @@ pod "pod drop $box idle"
 eq "drop idle: a box with a run going is kept, exit 75 and the message" "75|boxd-pod: box $box has a run or a call going; kept|" "$rc|$(cat "$T/e/err")|$(cat "$T/e/out")"
 eq "drop idle: the folder, the container and the log are untouched" "yes|pod-$box|" "$([ -d "$W/jobs/$box" ] && echo yes)|$(ls "$FAKE_STATE")|$(evlog)"
 bword() { tr '\t' '\n' < "$T/e/out" | grep '^busy='; }
-pod "pod status"; eq "busy: a box whose .running is held counts 1, and it is the last word of pod status" "busy=1 busy" "$(bword) $(tr '\t' '\n' < "$T/e/out" | tail -n 1 | cut -d= -f1)"
+pod "pod status"; eq "busy: a box whose .running is held counts 1, and keep_days follows it as the last word of pod status" "busy=1 keep_days" "$(bword) $(tr '\t' '\n' < "$T/e/out" | tail -n 1 | cut -d= -f1)"
 # A server started by box serve (a detached run with --idle-exit, marked by runs/<id>.idle) is not a build (25 Nov: a model
 # server on the graphics card held its box for hours at load 0.8 and made its host look half loaded).
 mkdir -p "$W/jobs/$box/runs"; echo 300 > "$W/jobs/$box/runs/20261125-060058-9613.idle"

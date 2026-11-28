@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.88
+
+- **The sync now carries the files of a checked-out git submodule.** The client lists the worktree's files with
+  `git ls-files`, where a submodule is one entry, so every file inside it was left out: a cargo build in a box failed with
+  `no matching package named ... found` for a vendored crate until `--include` named the folder, and two more agents hit
+  the same wall. git is now asked again inside every checked-out submodule, nested ones too, with that submodule's own
+  ignore rules. A submodule that is not checked out still arrives as an empty folder.
+- **`pod status` says how long the host keeps an unused box folder.** Its new last word `keep_days` is the host's
+  `BOXD_KEEP_DAYS`. The skill and the dashboard said 14 days for every host, but a host that shares its disk with its owner
+  keeps folders 3 days, and an agent that trusted the 14 lost a virtual machine disk it then had to rebuild for 15 minutes.
+  `box hosts` shows the word.
+- **A new box that no sync reached says so.** A call with `--no-sync` where no box existed made one with no source and the
+  default options, without a word; the real start then needed `box drop`, because `--kvm` cannot be added without
+  `--recreate`. The server now prints `boxd-pod: box <box>: /job/src is empty: no sync has reached this new box ...` once.
+- **The skill says that `/cache` belongs to the box's root** when the box was made without `--user`: an account made inside
+  the box (for abuild) gets "Permission denied" there and needs `--user` or its own `CARGO_HOME`.
+
 ## 0.4.87
 
 - **A forward whose caller hung up during a reply is no longer logged as a failure.** socat exits 1 both for a closed port

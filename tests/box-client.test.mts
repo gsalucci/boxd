@@ -246,6 +246,27 @@ test("the sync carries exactly git's files: force-added, negated, info/exclude a
   assert.equal(readFileSync(path.join(dest, "out", "o"), "utf8"), "remote build output");
 });
 
+test("the sync carries the files of a checked-out submodule, nested ones too, as git lists them there", () => {
+  const sub = path.join(root, "subsrc"), inner = path.join(root, "innersrc"), r3 = path.join(root, "withsub");
+  const commit = (cwd: string) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"], { cwd });
+  const addSub = (cwd: string, from: string, at: string) => execFileSync("git", ["-c", "protocol.file.allow=always", "submodule", "add", "-q", from, at], { cwd });
+  for (const d of [inner, sub, r3]) { mkdirSync(d, { recursive: true }); execFileSync("git", ["init", "-q"], { cwd: d }); }
+  writeFileSync(path.join(inner, "deep.rs"), "deep"); execFileSync("git", ["add", "."], { cwd: inner }); commit(inner);
+  writeFileSync(path.join(sub, ".gitignore"), "target/\n"); writeFileSync(path.join(sub, "lib.rs"), "lib");
+  execFileSync("git", ["add", "."], { cwd: sub }); addSub(sub, inner, "nested"); commit(sub);
+  writeFileSync(path.join(r3, "main.rs"), "main"); execFileSync("git", ["add", "."], { cwd: r3 });
+  addSub(r3, sub, "vendor/sub"); commit(r3);
+  execFileSync("git", ["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "--recursive"], { cwd: r3 });
+  mkdirSync(path.join(r3, "vendor/sub/target")); writeFileSync(path.join(r3, "vendor/sub/target/out"), "ignored in the submodule");
+  writeFileSync(path.join(r3, "vendor/sub/new.rs"), "untracked, not ignored");
+  const top3 = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: r3, encoding: "utf8" }).trim();
+  const dest = path.join(root, "dest3"), rules = path.join(root, "rules3");
+  writeFileSync(rules, `${gitExactRules(top3).join("\n")}\n`);
+  execFileSync(REAL_RSYNC, ["-a", "--delete", "--mkpath", `--filter=. ${rules}`, ...BASE_FILTER, `${top3}/`, `${dest}/`]);
+  const got = execFileSync("find", [".", "-type", "f"], { cwd: dest, encoding: "utf8" }).trim().split("\n").map((p) => p.slice(2)).sort();
+  assert.deepEqual(got, [".gitmodules", "main.rs", "vendor/sub/.gitignore", "vendor/sub/.gitmodules", "vendor/sub/lib.rs", "vendor/sub/nested/deep.rs", "vendor/sub/new.rs"]);
+});
+
 test("the client's real remote rsync command lines pass the server's allowlist", () => {
   // Real rsync, with its remote shell replaced by a script that prints the words rsync asks the server to run and fails.
   const cap = path.join(root, "cap"), words = path.join(cap, "words");
@@ -703,7 +724,7 @@ const choices = (s: Servers) => { try { return readFileSync(path.join(s.home, ".
 const closedPort = async () => { const s = net.createServer().listen(0, "127.0.0.1"); await once(s, "listening"); const p = (s.address() as net.AddressInfo).port; s.close(); await once(s, "close"); return p; };
 
 test("seam: the real server's status line is what the client's choice reads", () => {
-  assert.deepEqual(Object.keys(parseStatus(FULL)), ["version", "engines", "cpus", "load1", "vm_used", "vm_max", "vm_room", "boxes", "disk_pct", "mem_free_mb", "images", "mem_avail_mb", "group_mem_used_mb", "group_mem_max_mb", "vm_why", "vm_fit_mb", "box_room", "box_fit_mb", "box_reserve_mb", "waiting", "gpus", "busy"]);
+  assert.deepEqual(Object.keys(parseStatus(FULL)), ["version", "engines", "cpus", "load1", "vm_used", "vm_max", "vm_room", "boxes", "disk_pct", "mem_free_mb", "images", "mem_avail_mb", "group_mem_used_mb", "group_mem_max_mb", "vm_why", "vm_fit_mb", "box_room", "box_fit_mb", "box_reserve_mb", "waiting", "gpus", "busy", "keep_days"]);
   assert.equal(parseStatus(FULL).vm_room, "no");
   assert.equal(parseStatus(FREE).vm_room, "yes");
   assert.equal(parseStatus(FREE).images, "toolbox");
