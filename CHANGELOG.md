@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.89
+
+- **`box stop` and `box drop` say when a forward channel holds the box.** A `box forward` channel holds the box's busy
+  lock for as long as it is open, so a stop was refused with "still has a command running in it" and no word of the
+  forward; an agent found its own forward only after listing runs and processes. The `box` line of `pod report` now ends
+  with `forwarding=yes` or `forwarding=no`, and the refusal adds "a box forward channel into it is open: end that box
+  forward first".
+
 ## 0.4.88
 
 - **The sync now carries the files of a checked-out git submodule.** The client lists the worktree's files with

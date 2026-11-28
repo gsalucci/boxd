@@ -2880,6 +2880,16 @@ test("stop and drop: a busy box with running detached runs names the way out: th
   }
 });
 
+test("stop and drop: a busy box with an open box forward channel says so; no word of it when the report says no or nothing", () => {
+  for (const [words, fwd] of [["busy=yes\truns=0\tmem_peak_mb=-\tforwarding=yes", "; a box forward channel into it is open: end that box forward first"], ["busy=yes\truns=0\tmem_peak_mb=-\tforwarding=no", ""], ["busy=yes\truns=0", ""]] as const) {
+    const s = servers([{ name: "test", status: FREE }]), rp = newRepo();
+    hostFile(s, "test", "list", LINE(rp.box)); hostFile(s, "test", `ps.${rp.box}`, DAEMONS); hostFile(s, "test", "report", BOXROW(rp.box, words)); putEntry(s, "test", rp.box, rp.top);
+    const r = go(rp, s, ["stop"], { BOXD_HOST: "test" });
+    assert.equal(r.code, 1);
+    assert.equal(r.err, `box stop: box ${rp.box} on test still has a command running in it; nothing stopped${fwd}\n`);
+  }
+});
+
 test("drop: a report that does not say busy for this box (older server, other box, failed call) keeps today's rule: any process refuses", () => {
   for (const report of [(b: string) => BOXROW(b, "runs=0"), () => BOXROW("other-1", "busy=no\truns=0"), () => ""]) {
     const s = servers([{ name: "test", status: FREE }]), rp = newRepo();

@@ -1406,6 +1406,12 @@ exec 8<"$W/jobs/$box/.running"; flock -s 8
 pod "pod drop $box idle"
 eq "drop idle: a box with a run going is kept, exit 75 and the message" "75|boxd-pod: box $box has a run or a call going; kept|" "$rc|$(cat "$T/e/err")|$(cat "$T/e/out")"
 eq "drop idle: the folder, the container and the log are untouched" "yes|pod-$box|" "$([ -d "$W/jobs/$box" ] && echo yes)|$(ls "$FAKE_STATE")|$(evlog)"
+fword() { grep "^box	box=$box	" "$T/e/out" | tr '\t' '\n' | grep '^forwarding='; }
+pod "pod report"; eq "forwarding: a box held by a call but with no forward channel says no, as the last word of its box line" "forwarding=no forwarding" "$(fword) $(grep "^box	box=$box	" "$T/e/out" | tr '\t' '\n' | tail -n 1 | cut -d= -f1)"
+exec 7>>"$W/jobs/$box/.forwarding"; flock -s 7
+pod "pod report"; eq "forwarding: an open box forward channel (.forwarding held shared) says yes" "forwarding=yes" "$(fword)"
+exec 7>&-
+pod "pod report"; eq "forwarding: once the channel closed it says no again" "forwarding=no" "$(fword)"
 bword() { tr '\t' '\n' < "$T/e/out" | grep '^busy='; }
 pod "pod status"; eq "busy: a box whose .running is held counts 1, and keep_days follows it as the last word of pod status" "busy=1 keep_days" "$(bword) $(tr '\t' '\n' < "$T/e/out" | tail -n 1 | cut -d= -f1)"
 # A server started by box serve (a detached run with --idle-exit, marked by runs/<id>.idle) is not a build (25 Nov: a model

@@ -24,7 +24,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-export const VERSION = "0.4.88";
+export const VERSION = "0.4.89";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -1692,7 +1692,9 @@ async function dropCall(args, env, mode = "drop") {
             // The server's report names the box's running detached runs: the way out is to end one of them.
             const live = rep.code === 0 ? rep.out.split("\n").filter((l) => l.startsWith("run\t")).map(parseStatus).filter((k) => k.box === t.box && k.state === "running" && /^[A-Za-z0-9_.-]{1,64}$/.test(k.id ?? "")) : [];
             const hint = live.length ? `; end a detached run with: box stop --run ${live[0].id}${live.length > 1 ? ` (and ${live.length - 1} more)` : ""}` : "";
-            return refuse(`box ${t.box} on ${host} still has a command running in it; ${nothing}${hint}`);
+            // A box forward channel holds the box too (28 Nov: a stop refused with no word of the forward that held it).
+            const fwd = row?.forwarding === "yes" ? "; a box forward channel into it is open: end that box forward first" : "";
+            return refuse(`box ${t.box} on ${host} still has a command running in it; ${nothing}${fwd}${hint}`);
         }
     }
     const dropped = await ask(host, `pod ${mode} ${t.box}`, { wait: true });
