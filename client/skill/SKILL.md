@@ -108,7 +108,7 @@ A program that reads the refusal sets `BOXD_REFUSAL_JSON=1`: every exit 75 for r
 - A command seems stuck (no output for a long while, tests that never finish): `box ps` lists the processes running in
   your box, oldest first, with age, processor time, working folder and command. It changes nothing; stop what is
   hung yourself (`box sh -c 'kill <pid>'`). A process with no processor time that is hours old is waiting on something.
-- "no box <name>" for a box you expect to exist: `box list` prints every box this machine recorded, with its host and the worktree that owns it, and asks no server. The box you mean may have another name (started with `--pod <name>`, or made from another worktree). Inside a sandbox that hides other projects, their boxes show `unseen`: the collector leaves them alone from there.
+- "no box <name>" for a box you expect to exist: `box list` prints every box this machine recorded, with its host and the worktree that owns it, and asks no server. The box you mean may have another name (started with `--pod <name>`, or made from another worktree). Inside a sandbox that hides other projects, their boxes show `unseen`: the collector leaves them alone from there. A box marked `moved` is the copy a worktree left on its old host after it moved; that host removes it after its time limit, and calls go to the new one.
 - Results: `--pull <path>` copies a file or folder from the box back into your worktree after the run. Repeat for more.
   Nothing else comes back, and box does not tell you: a command that rewrites a tracked file changes only the box's copy, and the
   next call's sync puts your version back. So pull what such a command writes: `Cargo.lock` after cargo added a dependency (a later

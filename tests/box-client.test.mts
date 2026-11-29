@@ -1566,6 +1566,16 @@ test("box list prints every recorded box of this machine, sorted, with here and 
   assert.ok(go(rp, s, ["list"]).out.includes(`tower\tboxd-c\t${plain}\tgone\n`));
 });
 
+test("box list marks the box a worktree left on its old host after it moved, for the worktree you are in and any other", () => {
+  const s = servers([{ name: "test", status: FREE }]), rp = newRepo(), other = newRepo();
+  const place = (top: string, host: string) => writeFileSync(path.join(execFileSync("git", ["-C", top, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim(), "boxd-host"), `${host}\n`);
+  putEntry(s, "tower", "boxd-a", rp.top); putEntry(s, "laptop", "boxd-a", rp.top);
+  putEntry(s, "tower", "boxd-b", other.top); putEntry(s, "laptop", "boxd-b", other.top);
+  place(rp.top, "laptop"); place(other.top, "laptop");
+  assert.equal(go(rp, s, ["list"]).out,
+    `laptop\tboxd-a\t${rp.top}\there\nlaptop\tboxd-b\t${other.top}\t\ntower\tboxd-a\t${rp.top}\tmoved\ntower\tboxd-b\t${other.top}\tmoved\n`);
+});
+
 test("gc: a worktree seen missing once is not removed; seen again too soon, not removed; 15 minutes later, stopped and logged", () => {
   const s = servers([{ name: "test", status: FREE }]);
   hostFile(s, "test", "list", LINE("gone-1", "stopped")); putEntry(s, "test", "gone-1", NOWHERE);

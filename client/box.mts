@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.92";
+export const VERSION = "0.4.93";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -36,7 +36,8 @@ export const HELP = `usage: box [options] [--] <command...>
        box hosts                       the registered build servers in order: asleep, awake (with its \`pod status\` line) or unreachable
        box hosts --pick [--vm] [--gpu]   the one server a first call would pick now (name, reason, each host's state); exit 75 when none has room; places nothing
        box list                        every box this machine recorded, from the local record only (no server is contacted), one line each, tab separated: host, box, worktree, and
-                                       \`here\` for the worktree you are in, \`gone\` for a worktree the collector counts as gone (the folder is missing or is no longer a git worktree top folder),
+                                       \`here\` for the worktree you are in, \`moved\` for a box whose worktree is placed on another host now (the copy
+                                       left behind, removed by that host's time limit), \`gone\` for a worktree the collector counts as gone (the folder is missing or is no longer a git worktree top folder),
                                        \`unseen\` for one missing from this view of the files that a sandbox or another view last saw (not judged here); sorted by host, then box
        box image push [--host <name>] [--vm|--container] <ref>
                                        send an image from your machine to the build server's store for that engine (default
@@ -1173,8 +1174,19 @@ function entries(env: Env): Entry[] {
 function listCall(args: string[], env: Env): number {
   if (args[0] !== undefined) return usage(`box list: unknown argument ${args[0]}; box list takes no argument`);
   const here = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).stdout.trim();
+  // A worktree placed on another host has moved: the box on this one is the copy left behind until that host's time limit removes it.
+  const placed = new Map<string, string | undefined>();
+  const placedOn = (wt: string) => {
+    if (!placed.has(wt)) {
+      const g = spawnSync("git", ["-C", wt, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" });
+      placed.set(wt, g.status === 0 ? readOr(path.join(g.stdout.trim(), "boxd-host")) : undefined);
+    }
+    return placed.get(wt);
+  };
   for (const e of entries(env).sort((a, b) => (a.host < b.host ? -1 : a.host > b.host ? 1 : a.box < b.box ? -1 : a.box > b.box ? 1 : 0))) {
-    process.stdout.write(`${[e.host, e.box, e.worktree, e.worktree === here ? "here" : worktreeHere(e.worktree) ? "" : mayJudge(env, e) ? "gone" : "unseen"].join("\t")}\n`);
+    const mark = e.worktree !== here && !worktreeHere(e.worktree) ? (mayJudge(env, e) ? "gone" : "unseen")
+      : (placedOn(e.worktree) ?? e.host) !== e.host ? "moved" : e.worktree === here ? "here" : "";
+    process.stdout.write(`${[e.host, e.box, e.worktree, mark].join("\t")}\n`);
   }
   return 0;
 }

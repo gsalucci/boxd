@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.93
+
+- `box list` marks `moved` the box a worktree left on its old host after it moved (by itself when its host had no room, or with
+  `--host`): that host removes the copy after its time limit, and calls go to the new host. Both rows used to read `here`, as if the
+  worktree had a live box on each (reported on 29 Nov).
+
 ## 0.4.92
 
 - The time bump after a sync (0.4.91) also reads the log of an rsync that writes a line break of a file name as is
