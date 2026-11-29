@@ -357,7 +357,7 @@ test("--detach sends a run id, prints it and the log command", () => {
   const id = /^ssh boxd-test pod run \S+ --detach (\d{8}-\d{6}-[0-9a-f]{4}) -- /.exec(r.calls[0] ?? "")?.[1];
   assert.ok(id, r.calls[0]);
   assert.match(r.out, new RegExp(`^run ${id}\\nread its log: box log ${id} \\(--follow waits for the end and exits with its code\\)\\n`));
-  assert.match(r.out, /\nfiles outside \/job go when the idle box is removed \(after the host's time limit, 30 minutes by default\); keep results under \/job\/src and fetch them later with: box pull <path>\n$/);
+  assert.match(r.out, /\nfiles outside \/job go when the idle box is removed \(after the host's time limit, 30 minutes by default\); keep results under \/job\/src at a path git ignores \(the next sync deletes any other file your worktree does not have\) and fetch them later with: box pull <path>\n$/);
 });
 
 test("--alive <path> with --detach is sent to the server after the run id; without --detach or with a bad path nothing is sent (exit 2)", () => {

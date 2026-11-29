@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.93";
+export const VERSION = "0.4.94";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -134,7 +134,8 @@ container or, with --vm, a small virtual machine; the same box on every call) an
                    and shares its memory with the others. The first call goes to a server that has a card (box hosts shows gpus=<n>)
   --recreate       replace the box with a fresh one (files stay; same engine and image unless you name others)
   --detach         run in the background; prints a run id and the command that reads its log (box log); --pull does nothing
-                   with it. Files outside /job go when the idle box is removed: keep results under /job/src. Only a detached
+                   with it. Files outside /job go when the idle box is removed, and the next sync deletes files in /job/src that
+                   your worktree does not have: keep results under /job/src at a path git ignores. Only a detached
                    run outlives its starter: a foreground call ends with the process that started it (it ends when that
                    process is gone, exit 129; $BOXD_KEEP_ORPHAN=1 turns that off)
   --shards <n>     (2 to 32) run the command in <n> boxes of this worktree side by side and wait for all of them: boxes named like this
@@ -1882,7 +1883,7 @@ export function main(args: string[], env: Env = process.env, inner?: { run: stri
     // box log reads the log from the server without starting the box (a stopped box stays stopped).
     const same = [...(hostFlag ? ["--host", hostFlag] : []), ...flags.flatMap((f, j) => f === "--pod" ? [f, flags[j + 1] as string] : [])];
     if (code === 0) process.stdout.write(`run ${run}\nread its log: ${["box", "log", run, ...same].join(" ")} (--follow waits for the end and exits with its code)\n`
-      + `files outside /job go when the idle box is removed (after the host's time limit, 30 minutes by default); keep results under /job/src and fetch them later with: ${["box", "pull", "<path>", ...same].join(" ")}\n`);
+      + `files outside /job go when the idle box is removed (after the host's time limit, 30 minutes by default); keep results under /job/src at a path git ignores (the next sync deletes any other file your worktree does not have) and fetch them later with: ${["box", "pull", "<path>", ...same].join(" ")}\n`);
     return code;
   }
   if (code === 125) return code; // the box never ran the command

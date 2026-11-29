@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.94
+
+- The skill, `box --help` and the line `box --detach` prints said to keep a detached run's results under `/job/src`, but every
+  call syncs `/job/src` to match the worktree and deletes the files it does not have, so a result file git does not ignore was gone
+  after the next `box` call (reported on 29 Nov: a run's `full.log`, lost to a `box sh` and run again). They now say: under `/job/src`
+  at a path git ignores. Files git ignores were already kept by the sync; nothing in the sync changes.
+
 ## 0.4.93
 
 - `box list` marks `moved` the box a worktree left on its old host after it moved (by itself when its host had no room, or with
