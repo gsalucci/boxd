@@ -22,6 +22,18 @@ const log = path.join(root, "calls.log");
 const home = path.join(root, "home"); // a user with no saved host and no ssh config
 mkdirSync(home);
 mkdirSync(bin);
+// A process folder ($BOXD_PROC) the collector reads to know whose view of the files it has: each process a number with its parent
+// and its mount namespace (ns null: one this user cannot read, as a sandbox sees its parent outside). The default is the widest view.
+const fakeProc = (procs: Record<string, { ppid: number; ns: string | null }>) => {
+  const d = mkdtempSync(path.join(root, "proc-"));
+  for (const [pid, p] of Object.entries(procs)) {
+    mkdirSync(path.join(d, pid, "ns"), { recursive: true });
+    writeFileSync(path.join(d, pid, "status"), `Name:\tx\nPPid:\t${p.ppid}\n`);
+    if (p.ns === null) writeFileSync(path.join(d, pid, "ns", "mnt"), ""); else symlinkSync(p.ns, path.join(d, pid, "ns", "mnt")); // a file: readlink fails
+  }
+  return d;
+};
+const HOST_PROC = fakeProc({ self: { ppid: 0, ns: "mnt:[1]" } });
 // With FAKE_REMOTE set, the fake rsync then runs the real one, the folder FAKE_REMOTE standing in for the server's work area.
 const rsyncRemote = `if [ -n "\${FAKE_HOSTS:-}" ]; then for a; do case $a in boxd-*:*) h=\${a%%:*};; esac; done
   if [ -n "\${h:-}" ] && [ -f "$FAKE_HOSTS/$h.sync.exit" ]; then [ "$(cat "$FAKE_HOSTS/$h.sync.exit")" != 255 ] || echo "ssh: connect to host $h port 2222: No route to host" >&2; exit "$(cat "$FAKE_HOSTS/$h.sync.exit")"; fi
@@ -201,7 +213,7 @@ function runBox(args: string[], opts: { cwd?: string; env?: Record<string, strin
     cwd: opts.cwd ?? repo,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: home, BOXD_HOST: "test", BOXD_GC: "0", CALLS: log, ...opts.env },
+    env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: home, BOXD_HOST: "test", BOXD_GC: "0", BOXD_PROC: HOST_PROC, CALLS: log, ...opts.env },
   });
   const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
   return { code: r.status, out: r.stdout, err: r.stderr, calls };
@@ -1526,7 +1538,7 @@ const LINE = (b: string, st = "running") => `${b}\timg\t${st}\t1\tcontainer\n`;
 test("every call that reaches a host records its box, host and worktree, in one file that is never left half written", () => {
   const s = servers([{ name: "test", status: FREE }]), rp = newRepo();
   assert.equal(go(rp, s, ["--no-sync", "true"], { BOXD_HOST: "test" }).code, 0);
-  assert.deepEqual(getEntry(s, "test", rp.box), { box: rp.box, host: "test", worktree: rp.top });
+  assert.deepEqual(getEntry(s, "test", rp.box), { box: rp.box, host: "test", worktree: rp.top, ns: "mnt:[1]" }, "with the view of the files it was seen from");
   assert.deepEqual(readdirSync(path.join(s.home, ".local/state/boxd/boxes")), [`test.${rp.box}`]);
 });
 
@@ -1571,6 +1583,76 @@ test("gc: a worktree seen missing once is not removed; seen again too soon, not 
   assert.match(late.out, /removed test box gone-1 and its files: worktree .* is gone\n/);
   assert.equal(getEntry(s, "test", "gone-1"), undefined);
   assert.deepEqual(gcLog(s), [[new Date(T0 + 15 * MIN).toISOString(), "test", "gone-1", NOWHERE, "idle"]]);
+});
+
+// 2026-11-28: a call from inside a sandbox that hides other projects ran the pass after it and removed the boxes of two live worktrees.
+test("gc in a sandbox: a worktree missing from its view is neither marked nor removed unless that view last saw it; box list says unseen", () => {
+  // Inside: this process sees mount namespace 9; its parent outside sees 1 (or cannot be read at all, as bubblewrap's parent is).
+  for (const outside of ["mnt:[1]", null]) {
+    const s = servers([{ name: "test", status: FREE }]), env = { BOXD_PROC: fakeProc({ self: { ppid: 50, ns: "mnt:[9]" }, 50: { ppid: 1, ns: outside } }) };
+    hostFile(s, "test", "list", LINE("old-1", "stopped") + LINE("host-1", "stopped") + LINE("mine-1", "stopped"));
+    putEntry(s, "test", "old-1", NOWHERE, T0 - 60 * MIN); // a record from before the namespace was kept, already marked once
+    writeFileSync(entryPath(s, "test", "host-1"), `${JSON.stringify({ box: "host-1", host: "test", worktree: NOWHERE, ns: "mnt:[1]" })}\n`);
+    writeFileSync(entryPath(s, "test", "mine-1"), `${JSON.stringify({ box: "mine-1", host: "test", worktree: NOWHERE, ns: "mnt:[9]" })}\n`);
+    for (const t of [T0, T0 + 20 * MIN]) {
+      const r = gc(s, ["gc"], t, env);
+      assert.deepEqual(stops(r.calls).filter((c) => !c.endsWith("mine-1")), [], `${outside}: nothing of another view is removed`);
+      for (const b of ["old-1", "host-1"]) assert.match(r.out, new RegExp(`box gc: test box ${b}: worktree .* is not visible from here \\(a sandbox, or another view of the files, last saw it\\); left to that view\\n`));
+    }
+    assert.equal(getEntry(s, "test", "old-1").missingSince, T0 - 60 * MIN, "its mark is left as it was");
+    assert.equal(getEntry(s, "test", "host-1").missingSince, undefined, "not marked from a view that cannot see it");
+    assert.equal(getEntry(s, "test", "mine-1"), undefined, "the record this view made is judged as before: marked, then removed");
+    assert.match(gc(s, ["list"], T0, env).out, /^test\thost-1\t.*\tunseen\ntest\told-1\t.*\tunseen\n$/);
+    // The same records from the widest view (the default process folder) are judged: the old one is removed at once, it was marked an hour ago.
+    const host = gc(s, ["gc"], T0 + 21 * MIN);
+    assert.deepEqual(stops(host.calls).map((c) => c.split(" ").at(-1)), ["old-1"]);
+    assert.equal(getEntry(s, "test", "host-1").missingSince, T0 + 21 * MIN);
+  }
+});
+
+test("gc from the widest view leaves a record to the sandbox that made it while that sandbox lives, and judges it once it ended", () => {
+  const s = servers([{ name: "test", status: FREE }]);
+  hostFile(s, "test", "list", LINE("sbx-1", "stopped"));
+  writeFileSync((mkdirSync(path.dirname(entryPath(s, "test", "sbx-1")), { recursive: true }), entryPath(s, "test", "sbx-1")), `${JSON.stringify({ box: "sbx-1", host: "test", worktree: NOWHERE, ns: "mnt:[9]" })}\n`);
+  const alive = gc(s, ["gc"], T0, { BOXD_PROC: fakeProc({ self: { ppid: 0, ns: "mnt:[1]" }, 77: { ppid: 1, ns: "mnt:[9]" } }) });
+  assert.match(alive.out, /box gc: test box sbx-1: worktree .* is not visible from here/);
+  assert.equal(getEntry(s, "test", "sbx-1").missingSince, undefined);
+  const ended = gc(s, ["gc"], T0 + MIN); // no process sees through namespace 9 any more
+  assert.match(ended.out, /box gc: test box sbx-1: worktree .* is missing; first sighting/);
+  assert.equal(getEntry(s, "test", "sbx-1").missingSince, T0 + MIN);
+});
+
+test("box drop --pod and a shared box record treat a worktree this view cannot see as present", () => {
+  const s = servers([{ name: "test", status: FREE }]), rp = newRepo(), env = { BOXD_PROC: fakeProc({ self: { ppid: 50, ns: "mnt:[9]" }, 50: { ppid: 1, ns: null } }) };
+  writeFileSync((mkdirSync(path.dirname(entryPath(s, "test", "shared-1")), { recursive: true }), entryPath(s, "test", "shared-1")), `${JSON.stringify({ box: "shared-1", host: "test", worktree: NOWHERE, ns: "mnt:[1]" })}\n`);
+  const r = go(rp, s, ["drop", "--pod", "shared-1"], env);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /^box drop: box shared-1 on test belongs to the worktree .*no-such-worktree; run box drop from there;/);
+  assert.deepEqual(stops(r.calls), []);
+  assert.equal(go(rp, s, ["--pod", "shared-1", "--no-sync", "true"], env).code, 0);
+  assert.equal(getEntry(s, "test", "shared-1").worktree, NOWHERE, "the record is not taken over");
+});
+
+// The replay of 2026-11-28 with the real sandbox: bubblewrap hides the folder that holds a live worktree.
+test("gc inside bubblewrap with the real process folder: a hidden live worktree keeps its box", { skip: spawnSync("sh", ["-c", "command -v bwrap"]).status !== 0 && "bwrap is not installed" }, () => {
+  const s = servers([{ name: "test", status: FREE }]), hidden = mkdtempSync(path.join(root, "hidden-")), wt = path.join(hidden, "wt");
+  mkdirSync(wt); execFileSync("git", ["init", "-q", wt]);
+  hostFile(s, "test", "list", LINE("live-1", "stopped"));
+  const real = { BOXD_PROC: "" };
+  putEntry(s, "test", "live-1", wt);
+  assert.equal(gc(s, ["list"], T0, real).out, `test\tlive-1\t${wt}\t\n`, "seen from here: present");
+  rmSync(log, { force: true });
+  const inside = (t: number) => spawnSync("bwrap", ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", root, root, "--tmpfs", hidden, "--die-with-parent", "--", process.execPath, TOOL, "gc"], {
+    encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: s.home, BOXD_HOST: "", BOXD_GC: "0", FAKE_HOSTS: s.fake, CALLS: log, BOXD_NOW: String(t) } });
+  for (const t of [T0, T0 + 20 * MIN]) {
+    const r = inside(t);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /box gc: test box live-1: worktree .* is not visible from here/);
+  }
+  assert.deepEqual(stops(existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []), []);
+  assert.equal(getEntry(s, "test", "live-1").missingSince, undefined);
+  rmSync(wt, { recursive: true }); // now really gone: the real widest view marks it
+  assert.match(gc(s, ["gc"], T0 + 30 * MIN, real).out, /box gc: test box live-1: worktree .* is missing; first sighting/);
 });
 
 test("gc: the size the server measured is relayed in both forms of the line; without it the line is as before", () => {
@@ -1628,18 +1710,18 @@ test("gc: a server of 0.4.50 or later is asked `pod drop <box> idle`; when it ke
 });
 
 test("register: a box shared with --pod keeps the worktree that made it while that one is here, and goes to the next caller when it is gone", () => {
-  const s = servers([{ name: "test", status: FREE }]), a = newRepo(), b = newRepo(), env = { HOME: s.home };
+  const s = servers([{ name: "test", status: FREE }]), a = newRepo(), b = newRepo(), env = { HOME: s.home, BOXD_PROC: HOST_PROC };
   register(env, "test", "shared", a.top);
   register(env, "test", "shared", b.top);
-  assert.deepEqual(getEntry(s, "test", "shared"), { box: "shared", host: "test", worktree: a.top });
+  assert.deepEqual(getEntry(s, "test", "shared"), { box: "shared", host: "test", worktree: a.top, ns: "mnt:[1]" });
   putEntry(s, "test", "shared", a.top, T0);
   register(env, "test", "shared", b.top);
   assert.equal(getEntry(s, "test", "shared").missingSince, T0);   // another worktree does not clear the mark
   register(env, "test", "shared", a.top);
-  assert.deepEqual(getEntry(s, "test", "shared"), { box: "shared", host: "test", worktree: a.top });   // its own worktree does
+  assert.deepEqual(getEntry(s, "test", "shared"), { box: "shared", host: "test", worktree: a.top, ns: "mnt:[1]" });   // its own worktree does
   putEntry(s, "test", "shared", NOWHERE);
   register(env, "test", "shared", b.top);
-  assert.deepEqual(getEntry(s, "test", "shared"), { box: "shared", host: "test", worktree: b.top });
+  assert.deepEqual(getEntry(s, "test", "shared"), { box: "shared", host: "test", worktree: b.top, ns: "mnt:[1]" });
 });
 
 test("gc: a folder that is not a git worktree top folder counts as missing", () => {
@@ -3491,7 +3573,7 @@ test("box --shards: n boxes named after the worktree's box, each synced and star
   assert.deepEqual(order.map((c) => c.replace(/--detach \S+ /, "").replace(/ -- \S+$/, "")), [1, 2, 3].flatMap((i) => [
     `rsync -a --delete --mkpath --safe-links --exclude=/.git --filter=:- .gitignore ${f.rp.top}/ boxd-test:jobs/${f.b}-s${i}/src/`, `ssh boxd-test pod run ${f.b}-s${i}`]));
   // each is a box of this worktree the collector and `box drop --pod` know
-  for (let i = 1; i <= 3; i++) assert.deepEqual(getEntry(f.s, "test", `${f.b}-s${i}`), { box: `${f.b}-s${i}`, host: "test", worktree: f.rp.top });
+  for (let i = 1; i <= 3; i++) assert.deepEqual(getEntry(f.s, "test", `${f.b}-s${i}`), { box: `${f.b}-s${i}`, host: "test", worktree: f.rp.top, ns: "mnt:[1]" });
   const ended = r.out.split("\n").filter((l) => l.startsWith("shard "));
   assert.deepEqual(ended, st.map((x, i) => `shard ${i + 1}/3  test  ${x.box}  run ${x.id}  exit=0  7 s`));
   assert.ok(!r.out.includes("--- shard"), "no tail for a run that ended with 0");

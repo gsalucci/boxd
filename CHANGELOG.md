@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.90
+
+- The collector no longer removes the box of a live worktree when it runs inside a sandbox. A call from a bubblewrap sandbox that hides
+  other projects (on 2026-11-28, an agent in such a sandbox) ran the pass after it, saw two live worktrees as missing, and removed their
+  boxes 15 minutes later. Every record now keeps the mount namespace of the call that made it, and a missing worktree is judged only from
+  that view, or from the widest view once no process sees through that namespace any more. `box gc` names a record it cannot judge
+  (`is not visible from here`), `box list` marks it `unseen`, and `box drop --pod` counts its worktree as present.
+
 ## 0.4.89
 
 - **`box stop` and `box drop` say when a forward channel holds the box.** A `box forward` channel holds the box's busy

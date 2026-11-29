@@ -19,12 +19,12 @@
 //   box gc [--dry-run]
 // Built with tsc-rs (see tsconfig.json); the emitted box.mjs is what runs.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-export const VERSION = "0.4.89";
+export const VERSION = "0.4.90";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -34,7 +34,8 @@ export const HELP = `usage: box [options] [--] <command...>
        box hosts                       the registered build servers in order: asleep, awake (with its \`pod status\` line) or unreachable
        box hosts --pick [--vm] [--gpu]   the one server a first call would pick now (name, reason, each host's state); exit 75 when none has room; places nothing
        box list                        every box this machine recorded, from the local record only (no server is contacted), one line each, tab separated: host, box, worktree, and
-                                       \`here\` for the worktree you are in, \`gone\` for a worktree the collector counts as gone (the folder is missing or is no longer a git worktree top folder); sorted by host, then box
+                                       \`here\` for the worktree you are in, \`gone\` for a worktree the collector counts as gone (the folder is missing or is no longer a git worktree top folder),
+                                       \`unseen\` for one missing from this view of the files that a sandbox or another view last saw (not judged here); sorted by host, then box
        box image push [--host <name>] [--vm|--container] <ref>
                                        send an image from your machine to the build server's store for that engine (default
                                        container): for images of private registries, whose login stays on your machine. Pulls
@@ -1436,10 +1437,10 @@ export function register(env, host, box, worktree) {
     const file = entryFile(env, host, box), tmp = `${file}.${process.pid}`;
     try {
         const old = entries(env).find((e) => e.host === host && e.box === box);
-        if (old && old.worktree !== worktree && worktreeHere(old.worktree))
+        if (old && old.worktree !== worktree && present(env, old))
             return;
         mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(tmp, `${JSON.stringify({ box, host, worktree })}\n`);
+        writeFileSync(tmp, `${JSON.stringify({ box, host, worktree, ns: mountNs(env, "self") })}\n`);
         renameSync(tmp, file);
     }
     catch {
@@ -1457,7 +1458,7 @@ function entries(env) {
     for (const n of names) {
         try {
             const e = JSON.parse(readFileSync(path.join(dir, n), "utf8"));
-            if (NAME.test(e.host) && BOX.test(e.box) && typeof e.worktree === "string" && path.isAbsolute(e.worktree) && n === `${e.host}.${e.box}`)
+            if (NAME.test(e.host) && BOX.test(e.box) && typeof e.worktree === "string" && path.isAbsolute(e.worktree) && (e.ns === undefined || typeof e.ns === "string") && n === `${e.host}.${e.box}`)
                 out.push(e);
         }
         catch { /* not ours or half written: ignored */ }
@@ -1470,7 +1471,7 @@ function listCall(args, env) {
         return usage(`box list: unknown argument ${args[0]}; box list takes no argument`);
     const here = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).stdout.trim();
     for (const e of entries(env).sort((a, b) => (a.host < b.host ? -1 : a.host > b.host ? 1 : a.box < b.box ? -1 : a.box > b.box ? 1 : 0))) {
-        process.stdout.write(`${[e.host, e.box, e.worktree, e.worktree === here ? "here" : worktreeHere(e.worktree) ? "" : "gone"].join("\t")}\n`);
+        process.stdout.write(`${[e.host, e.box, e.worktree, e.worktree === here ? "here" : worktreeHere(e.worktree) ? "" : mayJudge(env, e) ? "gone" : "unseen"].join("\t")}\n`);
     }
     return 0;
 }
@@ -1488,6 +1489,64 @@ function worktreeHere(dir) {
         return false;
     }
 }
+// A sandbox (bubblewrap, a container) shows the files through its own mount namespace and hides folders that are there: a worktree it
+// cannot see is not gone. Every record keeps the namespace of the call that last made it (Linux: /proc/<pid>/ns/mnt; none elsewhere,
+// and then every pass judges, as before). A missing worktree is judged only from that same view, or from the widest view once no
+// process of this user sees through that namespace any more (the sandbox ended, and its own folders with it).
+// $BOXD_PROC: the process folder (tests).
+const procDir = (env) => env.BOXD_PROC || "/proc";
+function mountNs(env, pid) { try {
+    return readlinkSync(path.join(procDir(env), pid, "ns", "mnt"));
+}
+catch {
+    return undefined;
+} }
+function parentOf(env, pid) {
+    try {
+        return Number(/^PPid:\s*(\d+)$/m.exec(readFileSync(path.join(procDir(env), pid, "status"), "utf8"))?.[1] ?? 0);
+    }
+    catch {
+        return 0;
+    }
+}
+// The widest view: every process of this user above this one sees the files the same way. A sandbox has a parent outside it whose view
+// differs or cannot even be read. A container's own process 1 or a parent of another user ends the walk.
+// shortcut: a container with its own process numbering that shares this user's ~/.local/state/boxd looks widest from inside; upgrade
+// to a marker the host writes if a container ever runs box with that folder bound in.
+function widest(env, ours) {
+    const uid = process.getuid?.();
+    for (let pid = parentOf(env, "self"); pid > 1; pid = parentOf(env, String(pid))) {
+        try {
+            if (statSync(path.join(procDir(env), String(pid))).uid !== uid)
+                return true;
+        }
+        catch {
+            return false;
+        }
+        if (mountNs(env, String(pid)) !== ours)
+            return false;
+    }
+    return true;
+}
+let views;
+function mayJudge(env, e) {
+    if (views?.dir !== procDir(env)) {
+        const ours = mountNs(env, "self"), live = new Set();
+        if (ours !== undefined)
+            for (const p of readdirSync(procDir(env)))
+                if (/^\d+$/.test(p)) {
+                    const n = mountNs(env, p);
+                    if (n)
+                        live.add(n);
+                }
+        views = { dir: procDir(env), ours, widest: ours === undefined || widest(env, ours), live };
+    }
+    if (views.ours === undefined || e.ns === views.ours)
+        return true;
+    return views.widest && !(e.ns !== undefined && views.live.has(e.ns));
+}
+// Present for every purpose but the collector's report: a worktree here, or one this view cannot call gone.
+const present = (env, e) => worktreeHere(e.worktree) || !mayJudge(env, e);
 // One ssh call to a host the collector already knows is awake, bounded: a host that stops answering is given up on.
 function ask(host, words, opts) {
     return new Promise((resolve) => {
@@ -1533,6 +1592,10 @@ export async function collect(env, opts) {
                 for (const r of rows)
                     if (r.length === 5 && /^\d+$/.test(r[1]) && Number(r[1]) >= GC_OLD_SECONDS)
                         say(`box gc: ${h.name} box ${e.box}: running ${duration(Number(r[1]))} in ${r[3]}: ${r[4]}`);
+                continue;
+            }
+            if (!mayJudge(env, e)) {
+                say(`box gc: ${h.name} box ${e.box}: worktree ${e.worktree} is not visible from here (a sandbox, or another view of the files, last saw it); left to that view`);
                 continue;
             }
             const live = rows.length > 0;
@@ -1667,7 +1730,7 @@ async function dropCall(args, env, mode = "drop") {
     const owner = entries(env).find((e) => e.host === host && e.box === t.box);
     if (pod !== undefined && !owner)
         return refuse(`box ${t.box} on ${host} has no record on this machine; ${nothing}`);
-    if (pod !== undefined && owner && owner.worktree !== worktree && worktreeHere(owner.worktree))
+    if (pod !== undefined && owner && owner.worktree !== worktree && present(env, owner))
         return refuse(`box ${t.box} on ${host} belongs to the worktree ${owner.worktree}; run ${cmd} from there; ${nothing}`);
     const state = (await probe(host, env)).state;
     if (state === "asleep")

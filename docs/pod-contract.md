@@ -1047,13 +1047,25 @@ Owner decisions 2026-11-14: stranded boxes must not happen, and the monitor of t
 timer on the agents' machine. Nothing is installed besides the client.
 
 - **Registry.** Every call that reaches a host (after its sync) records the box in `~/.local/state/boxd/boxes/<host>.<box>`: one small
-  JSON file with `box`, `host` and the absolute `worktree` path, written to a fresh name and renamed (a call from the worktree also clears
+  JSON file with `box`, `host`, the absolute `worktree` path and (since 0.4.90) `ns`, the mount namespace the call saw the files through
+  (`/proc/self/ns/mnt`, such as `mnt:[4026531832]`; left out where there is none), written to a fresh name and renamed (a call from the worktree also clears
   the mark below). A box shared with `--pod` keeps the worktree that made it while that worktree is still here; a call from another worktree leaves the record as it is, and takes it over only when the recorded worktree is gone. A state folder that cannot be written means no record, never a failed call.
 - **A pass** (`box gc`, by hand, or in passing, below). Hosts: the registered ones and those named in the registry. Each is probed as
   in "Host choice": a host that sleeps is never woken or asked (named in the output), one that is down is skipped and named. On an awake
   host it asks `pod list`, and then, per record whose box is listed:
   - the worktree is **missing** when its folder is gone or is no longer a git worktree top folder (`git rev-parse --show-toplevel` is the
     folder itself; a git that cannot be started counts as present: nothing is removed on doubt);
+  - **a missing worktree is judged only by a view of the files that can see it** (since 0.4.90). A sandbox (bubblewrap, a container) shows
+    the files through its own mount namespace and hides folders that are there: on 2026-11-28 a call from a sandbox that hides other projects
+    removed the boxes of two live worktrees. A pass judges a missing worktree when the record's `ns` is its own, or when it has the **widest
+    view** and no process of this user still sees through the record's namespace (the sandbox ended, and its own folders with it). The widest
+    view: every parent process of this user (walking `PPid:` in `/proc/<pid>/status` up to a process of another user or process 1) has the
+    same mount namespace; a sandbox has a parent outside it whose namespace differs or cannot be read. A record without `ns` (made before
+    0.4.90) is judged by the widest view only. Without `/proc` (another system) every pass judges, as before. Any other record is left as it is
+    (no mark, no stop) with one line `box gc: <host> box <box>: worktree <path> is not visible from here (a sandbox, or another view of the files, last saw it); left to that view`;
+    `box list` marks it `unseen` instead of `gone`, and `box drop --pod` and the `--pod` record take-over count it as present.
+    `BOXD_PROC` (a process folder) is a test hook. Limit: a container with its own process numbering that shares this user's
+    `~/.local/state/boxd` looks widest from inside;
   - a missing worktree's box and folder are removed (`pod drop <box> idle` to a server of 0.4.50 or later, which keeps a box that has a run or a call going: exit 75, one line `box gc: <host> box <box>: worktree <path> is gone but a run is still going in it; kept until it ends` (on stderr with the `[box gc] ` prefix in a quiet pass), the record stays, no `gc.log` line, asked again at the next pass; the list of runs from `pod ps` is only a guess and is not trusted. An older server gets plain `pod drop <box>`, which removes also under a run; one older
     than 0.4.0 answers 125 and the client falls back to `pod stop <box>`, which leaves the folder) only when it was found missing by
     **two passes at least 15 minutes apart**: the first sighting is written into the record (`missingSince`, epoch milliseconds) and
