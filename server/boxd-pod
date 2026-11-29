@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.90
+VERSION=0.4.91
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -2039,6 +2039,28 @@ if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then
     if [ -n "$ro" ]; then   # a key that may only read: the reading verbs, nothing else (not even the rsync passthrough)
         case "${W[0]} ${W[1]:-}" in "pod status"|"pod list"|"pod ps"|"pod report"|"pod calls"|"pod log"|"pod events"|"pod help") ;; *) die "this key may only read" ;; esac
     fi
+    # A sync into a box folder: rsync gives a file it rewrites the local modification time, so a file changed inside the box
+    # (edited there, then built) comes back older than that build, and cargo or make keep the stale build (reported 29 Nov).
+    # The receiver logs what it wrote; every existing file whose content changed (its size, or its checksum with --checksum)
+    # then gets one common time, the end of the sync. New files keep their local times, so generated files stay newer than
+    # their sources; one common time keeps the order between bumped files equal. The next sync sends a bumped file once
+    # more and gives it back its local time, its content unchanged, so the build does not run again for it.
+    # shortcut: a box-side edit that kept the file's size is not seen without --checksum; upgrade if a build trips on one.
+    sync_in() {
+        local b=$1 log=$1/.sync-log rc now l i n dest=${*: -1}; shift
+        exec 8>>"$b/.running" 7>>"$b/.sync"
+        flock -s 8; flock -x 7   # in use while it runs; two syncs into one box take turns (27 Nov)
+        rsync --server --log-file="$log" "--log-file-format=%i %n" "${@:2}"; rc=$?
+        now=$(date +%s.%N)
+        while IFS= read -r l; do
+            l=${l#*] }; i=${l%% *}; n=${l#* }
+            [[ ${i:0:2} == '>f' && ${i:2:2} == *[cs]* ]] || continue
+            [[ $n != *'\#'* ]] || printf -v n '%b' "${n//\\#/\\0}"   # rsync writes an unusual byte as \#ooo
+            printf '%s\0' "${dest%/}/$n"
+        done <"$log" 2>/dev/null | xargs -0r touch -c -d "@$now" --
+        rm -f "$log"
+        return "$rc"
+    }
     if [ "${W[0]}" = rsync ] && [ "${W[1]:-}" = --server ]; then
         # Relative paths in the sync land under the work area, so the client never needs to know where it is.
         cd "$WORK" || die "work area missing"
@@ -2066,7 +2088,7 @@ if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then
             [ ! -e "$b/.last-used" ] || touch "$b/.last-used"
             # Two syncs into one box (two calls of one worktree at once) take turns: each rsync's --delete removes the other's
             # half-written temporary files, and the other then fails to rename them (two calls of one worktree collided in the sync, reported 27 Nov). A pull only reads: no turn.
-            [[ ${W[*]} == *" --sender"* ]] || exec flock -s "$b/.running" flock -x "$b/.sync" rsync "${W[@]:1}"
+            [[ ${W[*]} == *" --sender"* ]] || { sync_in "$b" "${W[@]:1}"; exit; }
             exec flock -s "$b/.running" rsync "${W[@]:1}"
         fi
         exec rsync "${W[@]:1}"

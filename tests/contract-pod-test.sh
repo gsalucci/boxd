@@ -1583,6 +1583,31 @@ echo go > "$FAKE_REL"
 wait "$p1"; r1=$?; wait "$p2"; r2=$?; wait "$p3"; r3=$?
 eq "sync: both syncs and the pull succeed" "0 0 0" "$r1 $r2 $r3"
 
+# A file changed inside the box and built there comes back with its content and a time newer than that build; new files keep
+# their local times; a file changed in the box without a size change is the known gap; the next sync gives local times back
+# (a stale cargo build after a box-side edit, reported 29 Nov). The real rsync on both ends, through the server.
+setup; mkdir -p "$W/jobs/$box/src"; L=$T/e/local; mkdir -p "$L/d"
+printf '#!/bin/sh\nshift; SSH_ORIGINAL_COMMAND="$*" exec env PATH="%s" bash "%s"\n' "${PATH_NOMSB#"$T/bin:"}" "$POD" > "$T/e/ssh"; chmod +x "$T/e/ssh"
+push() { PATH=${PATH_NOMSB#"$T/bin:"} rsync -a "$@" -e "$T/e/ssh" "$L/" "h:jobs/$box/src/"; }
+mt() { LC_ALL=C stat -c %.9Y "$W/jobs/$box/src/$1"; }
+echo one > "$L/d/a.rs"; echo same > "$L/b.rs"; printf 'x\n' > "$L/new
+line.rs"; touch -d @1000000000 "$L/d/a.rs" "$L/b.rs" "$L/new
+line.rs"
+push; eq "sync bump: new files keep their local times" "1000000000.000000000 1000000000.000000000" "$(mt d/a.rs) $(mt b.rs)"
+echo patched-in-the-box > "$W/jobs/$box/src/d/a.rs"; echo SAME > "$W/jobs/$box/src/b.rs"; printf 'yy\n' > "$W/jobs/$box/src/new
+line.rs"
+built=$(date +%s.%N)
+push; rc=$?
+eq "sync bump: the sync succeeds and the content is the local one again" "0 one" "$rc $(cat "$W/jobs/$box/src/d/a.rs")"
+eq "sync bump: a file the box changed (size) is newer than the build in the box" yes "$(awk -v a="$(mt d/a.rs)" -v b="$built" 'BEGIN { print (a > b) ? "yes" : "no" }')"
+eq "sync bump: an unusual name is bumped too, at the same time" "$(mt d/a.rs)" "$(mt 'new
+line.rs')"
+eq "sync bump: same size, no --checksum: the known gap, local time" "1000000000.000000000 same" "$(mt b.rs) $(cat "$W/jobs/$box/src/b.rs")"
+eq "sync bump: no log is left in the box folder" no "$([ -e "$W/jobs/$box/.sync-log" ] && echo yes || echo no)"
+push; eq "sync bump: the next sync gives the local time back" "1000000000.000000000" "$(mt d/a.rs)"
+echo SAME > "$W/jobs/$box/src/b.rs"; push --checksum
+eq "sync bump: with --checksum a same-size change is bumped too" yes "$(awk -v a="$(mt b.rs)" 'BEGIN { print (a > 1000000000) ? "yes" : "no" }')"
+
 # (The recorded cases write 1 as the group of a run that still runs: group 1 always exists for the server's liveness check.)
 # A run whose process group is gone but whose record stayed (the host lost power, the box was killed): it has ended.
 setup; mkdir -p "$W/jobs/x/runs"; echo "half" > "$W/jobs/x/runs/lost.log"; echo 999999999 > "$W/jobs/x/runs/lost.pid"

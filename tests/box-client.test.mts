@@ -297,7 +297,8 @@ test("the client's real remote rsync command lines pass the server's allowlist",
   assert.equal(lines.length, 2, lines.join("\n"));
   assert.match(lines[0] ?? "", new RegExp(`^rsync --server -\\S+ --delete --safe-links --mkpath \\. jobs/${box}/src/$`));
   assert.match(lines[1] ?? "", new RegExp(`^rsync --server --sender -\\S+ \\. jobs/${box}/src/target/out$`));
-  // The server side, with its own rsync replaced by a recorder: every captured line reaches rsync unchanged, inside the work area.
+  // The server side, with its own rsync replaced by a recorder: every captured line reaches rsync unchanged, inside the work area;
+  // a sync into the box also gets the server's own log of what it wrote (the time bump after it, docs/pod-contract.md).
   const work = path.join(root, "srvwork"), rec = path.join(root, "rsync-recorded");
   mkdirSync(path.join(cap, "srv"));
   writeFileSync(path.join(cap, "srv", "rsync"), `#!/bin/sh\necho "$*" > ${rec}\npwd >> ${rec}\n`);
@@ -309,7 +310,8 @@ test("the client's real remote rsync command lines pass the server's allowlist",
       env: { PATH: `${cap}/srv:${process.env.PATH ?? ""}`, HOME: home, BOXD_CONF: "/nonexistent", BOXD_WORK: work, SSH_ORIGINAL_COMMAND: line },
     });
     assert.equal(r.status, 0, `${line}: ${r.stderr}`);
-    assert.equal(readFileSync(rec, "utf8"), `${line.slice("rsync ".length)}\n${work}\n`);
+    const own = line.includes(" --sender ") ? "" : `--log-file=jobs/${box}/.sync-log --log-file-format=%i %n `;
+    assert.equal(readFileSync(rec, "utf8"), `${line.slice("rsync ".length).replace("--server ", `--server ${own}`)}\n${work}\n`);
   }
 });
 

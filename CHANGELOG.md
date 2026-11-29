@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.91
+
+- A sync no longer brings back a stale build. rsync gives a file it rewrites the local modification time, so a file changed
+  inside the box and built there came back older than that build, and cargo kept the stale binary (reported on 29 Nov:
+  two full test suites, about 50 minutes, ran an old build). The server now logs what the sync wrote and gives every
+  existing file whose size (or, with `--checksum`, content) changed one common time, the end of the sync. New files keep
+  their local times. A box-side edit that kept the file's size is still not seen without `--checksum`.
+
 ## 0.4.90
 
 - The collector no longer removes the box of a live worktree when it runs inside a sandbox. A call from a bubblewrap sandbox that hides
