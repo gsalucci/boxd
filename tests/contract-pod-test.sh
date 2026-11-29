@@ -169,6 +169,8 @@ FAKE
 cat > "$T/bin/rsync" <<'FAKE'
 #!/bin/sh
 echo "$*" > "$FAKE_RSYNC"; pwd > "$FAKE_RSYNC.cwd"
+# FAKE_RSYNC_LOG: a file whose content this rsync writes as the server's own --log-file
+for a; do case $a in --log-file=*) [ -z "${FAKE_RSYNC_LOG:-}" ] || cp "$FAKE_RSYNC_LOG" "${a#--log-file=}" ;; esac; done
 # FAKE_RSYNC_PROBE: is the folder of the box named in the last argument held busy right now?
 for a; do p=$a; done; b=${p#jobs/}; b=${b%%/*}
 [ -z "${FAKE_RSYNC_PROBE:-}" ] || { flock -n -x "jobs/$b/.running" true 2>/dev/null && echo free || echo held; } > "$FAKE_RSYNC_PROBE"
@@ -1605,6 +1607,11 @@ line.rs')"
 eq "sync bump: same size, no --checksum: the known gap, local time" "1000000000.000000000 same" "$(mt b.rs) $(cat "$W/jobs/$box/src/b.rs")"
 eq "sync bump: no log is left in the box folder" no "$([ -e "$W/jobs/$box/.sync-log" ] && echo yes || echo no)"
 push; eq "sync bump: the next sync gives the local time back" "1000000000.000000000" "$(mt d/a.rs)"
+# An rsync that writes a line break of a name as is in its log (the public test machine's did; 3.5.2 writes \#012): the entry goes on over the next lines.
+printf '%s\n' "2026/11/29 07:00:00 [42] receiving file list" "2026/11/29 07:00:00 [42] >f.st...... new" "line.rs" "2026/11/29 07:00:00 [42] >f.st...... d/a.rs" "2026/11/29 07:00:00 [42] sent 1 bytes  received 2 bytes  total size 3" > "$T/e/rawlog"
+FAKE_RSYNC_LOG=$T/e/rawlog pod "rsync --server -logDtpre.iLsfxCIvu --delete . jobs/$box/src/"
+eq "sync bump: a raw line break in the log's name: both entries bumped at one time" "0 yes $(mt d/a.rs)" "$rc $(awk -v a="$(mt d/a.rs)" 'BEGIN { print (a > 1000000000) ? "yes" : "no" }') $(mt 'new
+line.rs')"
 echo SAME > "$W/jobs/$box/src/b.rs"; push --checksum
 eq "sync bump: with --checksum a same-size change is bumped too" yes "$(awk -v a="$(mt b.rs)" 'BEGIN { print (a > 1000000000) ? "yes" : "no" }')"
 

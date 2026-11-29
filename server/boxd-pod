@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.91
+VERSION=0.4.92
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -2052,14 +2052,21 @@ if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then
         flock -s 8; flock -x 7   # in use while it runs; two syncs into one box take turns (27 Nov)
         rsync --server --log-file="$log" "--log-file-format=%i %n" "${@:2}"; rc=$?
         now=$(date +%s.%N)
-        while IFS= read -r l; do
-            l=${l#*] }; i=${l%% *}; n=${l#* }
-            [[ ${i:0:2} == '>f' && ${i:2:2} == *[cs]* ]] || continue
-            [[ $n != *'\#'* ]] || printf -v n '%b' "${n//\\#/\\0}"   # rsync writes an unusual byte as \#ooo
-            printf '%s\0' "${dest%/}/$n"
-        done <"$log" 2>/dev/null | xargs -0r touch -c -d "@$now" --
+        # One entry per "<date> <time> [<pid>] " line; an rsync that writes a line break of a name as is (the public test machine's did; 3.5.2 writes
+        # \#012) continues the entry on the next lines.
+        local e= first=1 pre='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:]{8} \[[0-9]+\] '
+        { while IFS= read -r l; do
+            if [[ $l =~ $pre ]]; then [ -n "$first" ] || sync_item "$dest" "$e"; first= e=${l#*] }; else e+=$'\n'$l; fi
+          done; [ -n "$first" ] || sync_item "$dest" "$e"; } <"$log" 2>/dev/null | xargs -0r touch -c -d "@$now" --
         rm -f "$log"
         return "$rc"
+    }
+    # sync_item <dest> <"%i %n" entry>: the path to bump, NUL ended, for an existing file whose size or checksum changed.
+    sync_item() {
+        local i=${2%% *} n=${2#* }
+        [[ ${i:0:2} == '>f' && ${i:2:2} == *[cs]* ]] || return 0
+        [[ $n != *'\#'* ]] || printf -v n '%b' "${n//\\#/\\0}"   # rsync 3.5 writes an unusual byte as \#ooo
+        printf '%s\0' "${1%/}/$n"
     }
     if [ "${W[0]}" = rsync ] && [ "${W[1]:-}" = --server ]; then
         # Relative paths in the sync land under the work area, so the client never needs to know where it is.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.92
+
+- The time bump after a sync (0.4.91) also reads the log of an rsync that writes a line break of a file name as is
+  (the public test machine's rsync did; 3.5.2 writes it as \#012): such a name was split in two and its file kept the old time. Found by the
+  public release tests of 0.4.91, whose release was therefore not made on GitHub.
+
 ## 0.4.91
 
 - A sync no longer brings back a stale build. rsync gives a file it rewrites the local modification time, so a file changed
