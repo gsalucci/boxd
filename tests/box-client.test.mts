@@ -3520,6 +3520,19 @@ test("does not move with BOXD_HOST set (it names a host for this call only) nor 
   assert.equal(rp.placed(), "tower\n");
 });
 
+test("--host naming another host than the placed one says the worktree moves, once; naming the placed one or a first placement says nothing", () => {
+  const s = servers([{ name: "tower", status: FREE }, { name: "laptop", status: FREE }]), rp = newRepo(), first = newRepo();
+  placedOn(rp, "tower");
+  const r = go(rp, s, ["--host", "laptop", "--no-sync", "true"]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.err.includes("box: --host moves this worktree from tower to laptop: later calls go there; its box on tower stays until that host's time limit (box drop --host tower removes it now)\n"), r.err);
+  assert.equal(rp.placed(), "laptop\n");
+  const again = go(rp, s, ["--host", "laptop", "--no-sync", "true"]);
+  assert.ok(!again.err.includes("moves this worktree"), again.err);
+  const f = go(first, s, ["--host", "laptop", "--no-sync", "true"]);
+  assert.ok(!f.err.includes("moves this worktree"), f.err);
+});
+
 test("does not move when no other host has room: the old text with the reasons", () => {
   const s = servers([{ name: "tower", status: FREE }, { name: "laptop", status: FULL }]), rp = newRepo();
   placedOn(rp, "tower"); hostFile(s, "tower", "run.refuse", "1\n"); hostFile(s, "tower", "report", reportOf());

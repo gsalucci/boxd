@@ -24,7 +24,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-export const VERSION = "0.4.94";
+export const VERSION = "0.4.95";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -2358,6 +2358,9 @@ export function main(args, env = process.env, inner) {
             return { c, move, none };
         };
         if (src.how === "flag" && order.length > 1 && readOr(placedFile) !== name) {
+            // Said, as the automatic move is: a call that only looks (box --host <name> sh -c ls) moves the worktree too (seen 29 Nov).
+            if (before)
+                process.stderr.write(`box: --host moves this worktree from ${before} to ${name}: later calls go there; its box on ${before} stays until that host's time limit (box drop --host ${before} removes it now)\n`);
             place(gitDir, name, false);
             logChoice(env, box, req, name, "moved", []);
         }

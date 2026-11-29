@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.95
+
+- A call with `--host <name>` that moves the worktree to another server now says so on standard error: `box: --host moves this
+  worktree from <old> to <new>: later calls go there; ...`. It moved silently before, so an agent that looked for a file on both servers
+  with `box --host <name> sh -c ls ...` moved its worktree without knowing, and its next run went to the other server (reported on
+  29 Nov). The skill now says how to look without moving: `box pull --host`, `box log --host`, `box ps --host`.
+
 ## 0.4.94
 
 - The skill, `box --help` and the line `box --detach` prints said to keep a detached run's results under `/job/src`, but every

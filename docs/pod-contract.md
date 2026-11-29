@@ -1133,6 +1133,11 @@ Owner decisions 2026-11-13; the reasoning is in `docs/designs/load-management.md
   2 KB of stderr for this; on a terminal ssh merges stderr into stdout, so there is no retry and no hint), nothing ran, so the
   client syncs to the next host with room from the same probe and runs there, once per remaining host, recording each. With no
   host left it prints why and exits 75, and a placement this call made is removed.
+- **A call with `--host <name>` moves the worktree** when two or more hosts are registered and the worktree was placed on another one:
+  the placement becomes `<name>` (reason `moved` in `choices.log`) and, from 0.4.95, the client prints one line on standard error first:
+  `box: --host moves this worktree from <old> to <new>: later calls go there; its box on <old> stays until that host's time limit (box drop --host <old> removes it now)`.
+  A first placement by `--host` and a `--host` naming the placed host print nothing. Reading calls (`box pull`, `box log`, `box ps`) with
+  `--host` never place or move.
 - **A placed worktree whose host has no room moves by itself** (owner decision 2026-11-17; before it was refused with the command that
   moves it, because its caches are there, and an idle box need not be stuck on a full host). When the call of a placed worktree is
   refused for room on its own host (the host answers 75 with the refusal text, or with `--wait` the probe says no room for a reason
