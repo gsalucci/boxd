@@ -3056,6 +3056,28 @@ test("--git: a linked worktree gets its own commit, whatever branch or detached 
   assert.equal(git(src, "rev-parse", "HEAD"), git(linked, "rev-parse", "HEAD"));
 });
 
+// Reported on 30 Nov: git gives a hook GIT_DIR and GIT_INDEX_FILE, and the temporary repository's git calls inherited them, so they
+// detached the worktree's own HEAD and replaced its index. A real pre-commit hook in a linked worktree, as there.
+test("--git from a git hook in a linked worktree leaves that worktree's branch, index and commit alone, and sends its commit", () => {
+  const { r, remote } = gitRepo(), linked = path.join(root, `linked-${gitN}`), hooks = path.join(root, `hooks-${gitN}`), out = path.join(root, `hook-out-${gitN}`);
+  git(r, "worktree", "add", "-q", "-b", "side", linked);
+  mkdirSync(hooks);
+  writeFileSync(path.join(hooks, "pre-commit"), `#!/bin/sh\n"$BOX_NODE" "$BOX_TOOL" --git true > "$HOOK_OUT" 2>&1; echo "exit $?" >> "$HOOK_OUT"\n`, { mode: 0o755 });
+  writeFileSync(path.join(linked, "staged.txt"), "s"); git(linked, "add", "staged.txt");
+  const before = git(linked, "rev-parse", "HEAD");
+  const c = spawnSync("git", ["-c", `core.hooksPath=${hooks}`, "commit", "-q", "-m", "with hook"], { cwd: linked, encoding: "utf8",
+    env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: home, ...WHO, BOXD_HOST: "test", BOXD_GC: "0", BOXD_PROC: HOST_PROC, CALLS: log, FAKE_REMOTE: remote,
+      BOX_NODE: process.execPath, BOX_TOOL: TOOL, HOOK_OUT: out } });
+  const said = readFileSync(out, "utf8");
+  assert.ok(said.endsWith("exit 0\n"), said);
+  assert.equal(c.status, 0, c.stderr);
+  assert.equal(git(linked, "symbolic-ref", "HEAD"), "refs/heads/side", "the branch is still checked out, not a detached head");
+  assert.equal(git(linked, "rev-parse", "HEAD^"), before, "the commit was made on top of the branch");
+  assert.equal(git(linked, "show", "--format=", "--name-only", "HEAD"), "staged.txt", "the staged file is what was committed");
+  assert.equal(git(linked, "status", "--porcelain"), "", "nothing left staged or lost from the index");
+  assert.equal(git(srcOf(linked, remote), "rev-parse", "HEAD"), before, "the box got the commit the hook ran on");
+});
+
 test("--git: a second call after a new commit moves HEAD; a later call without --git, also with --clean, leaves the repository alone", () => {
   const { r, remote, src } = gitRepo();
   assert.equal(sendFrom(r, remote, "--git").code, 0);

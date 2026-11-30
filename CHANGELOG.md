@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.96
+
+- **`box --git` run from a git hook no longer damages the worktree.** git gives a hook `GIT_DIR` and `GIT_INDEX_FILE`, and the git calls
+  that build the temporary repository for the box inherited them, so they acted on the hook's own worktree: its branch was
+  detached and its index replaced (staged work lost from it), then the call failed with `ENOENT: scandir /tmp/boxd-git-.../.git`
+  (reported on 30 Nov, from a pre-commit hook in a linked worktree). Every git call on another repository than the caller's (that
+  temporary one, and the other worktrees `box list` and `box gc` look at) now runs without the variables `git rev-parse
+  --local-env-vars` names. A test replays a real pre-commit hook in a linked worktree.
+
 ## 0.4.95
 
 - A call with `--host <name>` that moves the worktree to another server now says so on standard error: `box: --host moves this

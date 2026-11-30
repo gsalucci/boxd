@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.95";
+export const VERSION = "0.4.96";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -537,7 +537,7 @@ function sendGit(toplevel: string, dest: string, rev = "HEAD", history = false):
   const head = spawnSync("git", ["rev-parse", "--verify", `${rev}^{commit}`], { cwd: toplevel, encoding: "utf8" });
   if (head.status !== 0) return "this worktree has no commit yet";
   const sha = head.stdout.trim(), tmp = mkdtempSync(path.join(tmpdir(), "boxd-git-"));
-  const git = (...a: string[]) => spawnSync("git", ["-C", tmp, "-c", "core.logAllRefUpdates=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...a], { encoding: "utf8" });
+  const git = (...a: string[]) => spawnSync("git", ["-C", tmp, "-c", "core.logAllRefUpdates=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...a], { encoding: "utf8", env: otherRepoEnv() });
   try {
     let fetch = ["fetch", "-q", "--depth=1", "--no-write-fetch-head", toplevel, sha];
     if (history) {
@@ -557,6 +557,18 @@ function sendGit(toplevel: string, dest: string, rev = "HEAD", history = false):
     const r = spawnSync("rsync", ["-a", "--checksum", "--delete", `${tmp}/.git/`, dest], { stdio: ["inherit", "inherit", "inherit"] });
     return r.status === 0 ? undefined : `rsync exit ${r.status ?? "none"}`;
   } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// The environment for a git call on another repository than the one box was started in (the temporary one above, another worktree):
+// without the variables that tie git to the calling repository, `git rev-parse --local-env-vars`. A git hook sets GIT_DIR and
+// GIT_INDEX_FILE, and with them `git -C <other> update-ref HEAD` and `read-tree` acted on the hook's own worktree (reported 30 Nov:
+// its branch detached, its index replaced).
+const LOCAL_GIT_VARS = ["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_OBJECT_DIRECTORY", "GIT_DIR",
+  "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR"];
+function otherRepoEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const v of LOCAL_GIT_VARS) delete env[v];
+  return env;
 }
 
 // --commit: the commit's files exactly as a fresh clone checks them out, in a new temporary folder (returned; the caller removes it).
@@ -1179,7 +1191,7 @@ function listCall(args: string[], env: Env): number {
   const placed = new Map<string, string | undefined>();
   const placedOn = (wt: string) => {
     if (!placed.has(wt)) {
-      const g = spawnSync("git", ["-C", wt, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" });
+      const g = spawnSync("git", ["-C", wt, "rev-parse", "--absolute-git-dir"], { encoding: "utf8", env: otherRepoEnv() });
       placed.set(wt, g.status === 0 ? readOr(path.join(g.stdout.trim(), "boxd-host")) : undefined);
     }
     return placed.get(wt);
@@ -1194,7 +1206,7 @@ function listCall(args: string[], env: Env): number {
 // The worktree is still a worktree top folder here. A git that cannot be started counts as present: never remove on doubt.
 function worktreeHere(dir: string): boolean {
   if (!existsSync(dir)) return false;
-  const g = spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  const g = spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", env: otherRepoEnv() });
   if (g.error) return true;
   try { return g.status === 0 && realpathSync(g.stdout.trim()) === realpathSync(dir); } catch { return false; }
 }
