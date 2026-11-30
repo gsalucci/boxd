@@ -1137,7 +1137,8 @@ Owner decisions 2026-11-13; the reasoning is in `docs/designs/load-management.md
   one host ran at load 20 to 52 on 16 processors for hours while the other idled, and a wait there cost a user more than a cold build of 2 to
   5 minutes). Before a call of a worktree placed by an earlier choice (not `--host`, not `$BOXD_HOST`, not `--vm`), with two or more hosts
   registered and `BOXD_STAY` not `1`, the client asks at most once in 5 minutes per worktree (the time of the last check in
-  `<git dir>/boxd-load-checked`, milliseconds): first that host's `pod status`; only when its `load1` is above its `cpus`, that host's `pod report`
+  `<git dir>/boxd-load-checked`, milliseconds), and not at all within an hour of the last load move of that worktree (its time in
+  `<git dir>/boxd-load-moved`, from 0.4.98: on 1 Dec a worktree moved at 00:01 and back at 00:28 as the load moved with it): first that host's `pod status`; only when its `load1` is above its `cpus`, that host's `pod report`
   and the other hosts' `pod status`. It moves when the host line of the report has `load1` and `load5` both above `cpus`, the report lists
   no `run` line of this box with `state=running` and no `box` line of it with `engine=vm`, and the normal choice among the other hosts that
   are asleep or have `load1` below a quarter of their `cpus` finds one with room. Then it prints one line on standard error first:

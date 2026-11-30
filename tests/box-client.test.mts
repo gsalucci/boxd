@@ -3567,7 +3567,7 @@ function overloaded(laptopLoad = "0.10") {
   return { s, rp };
 }
 
-test("load: a placed worktree whose host is overloaded now and over 5 minutes moves to an idle host with room, says so, and asks again only after 5 minutes", () => {
+test("load: a placed worktree whose host is overloaded now and over 5 minutes moves to an idle host with room, says so, and after a move holds for an hour", () => {
   const { s, rp } = overloaded();
   hostFile(s, "tower", "report", towerReport("20.5", "18.2", `box\tbox=${rp.box}\tengine=container\tstate=running\tbusy=no\truns=1`, `run\tbox=${rp.box}\tid=r1\tstate=ended\texit=0`));
   const r = go(rp, s, ["true"], { BOXD_NOW: "1800000000000" });
@@ -3580,7 +3580,11 @@ test("load: a placed worktree whose host is overloaded now and over 5 minutes mo
   const again = go(rp, s, ["true"], { BOXD_NOW: String(1800000000000 + 299_000) });
   assert.equal(reports(again.calls, "tower"), 0);
   assert.equal(rp.placed(), "tower\n");
-  const later = go(rp, s, ["true"], { BOXD_NOW: String(1800000000000 + 301_000) });
+  // 1 Dec: a worktree moved at 00:01 and back at 00:28 as the load moved with it. After a load move it holds for an hour, unasked.
+  const held = go(rp, s, ["true"], { BOXD_NOW: String(1800000000000 + 3_599_000) });
+  assert.deepEqual([reports(held.calls, "tower"), probes(held.calls).length], [0, 0], "within the hour nobody is asked");
+  assert.equal(rp.placed(), "tower\n");
+  const later = go(rp, s, ["true"], { BOXD_NOW: String(1800000000000 + 3_601_000) });
   assert.equal(reports(later.calls, "tower"), 1);
   assert.equal(rp.placed(), "laptop\n");
 });

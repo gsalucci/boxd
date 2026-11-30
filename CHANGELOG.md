@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.98
+
+- After a move for load (0.4.97), a worktree stays where it went for an hour before load can move it again. On its first night a
+  worktree moved to the idle host at 00:01 and back at 00:28, because its own build and others moved the load with it; each move costs a
+  sync and, the first time, a cold build.
+
 ## 0.4.97
 
 - **A worktree leaves a host that has been overloaded for minutes.** A placed container worktree moved only when its host had no memory

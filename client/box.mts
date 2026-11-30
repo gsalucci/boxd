@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.97";
+export const VERSION = "0.4.98";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -1824,8 +1824,9 @@ export function main(args: string[], env: Env = process.env, inner?: { run: stri
     // call with BOXD_STAY=1. Asked at most once in 5 minutes per worktree, so a normal call pays no round trip.
     const pinFile = path.join(gitDir, "boxd-host-pinned");
     const loadMove = async (from: string): Promise<boolean> => {
-      const stamp = path.join(gitDir, "boxd-load-checked"), now = Number(env.BOXD_NOW) || Date.now();
-      if (readOr(pinFile) === from || now - (Number(readOr(stamp)) || 0) < 300_000) return false;
+      const stamp = path.join(gitDir, "boxd-load-checked"), moved = path.join(gitDir, "boxd-load-moved"), now = Number(env.BOXD_NOW) || Date.now();
+      // An hour's hold after a load move: on 1 Dec a worktree went to the idle host at 00:01 and back at 00:28 as the load moved with it.
+      if (readOr(pinFile) === from || now - (Number(readOr(stamp)) || 0) < 300_000 || now - (Number(readOr(moved)) || 0) < 3_600_000) return false;
       try { writeFileSync(stamp, `${now}\n`); } catch { return false; }
       const own = await probe(from, env), o = own.status === undefined ? undefined : parseStatus(own.status);
       if (!o || !(Number(o.cpus) > 0 && Number(o.load1) > Number(o.cpus))) return false;   // one question; the rest only for a host busy now
@@ -1840,6 +1841,7 @@ export function main(args: string[], env: Env = process.env, inner?: { run: stri
       const t = idle.find((s) => s.name === c.host), tp = t?.status === undefined ? undefined : parseStatus(t.status);
       process.stderr.write(`box: ${from} is overloaded (load ${h.load1} now, ${h.load5} over 5 minutes, on ${h.cpus} processors) and ${c.host} is ${tp ? `idle (load ${tp.load1} on ${tp.cpus})` : "asleep"}; this worktree moves to ${c.host} and its next build there starts cold; its box on ${from} stays until that host's time limit (--host ${from} pins it there, BOXD_STAY=1 keeps one call where it is)\n`);
       place(gitDir, c.host, false);
+      try { writeFileSync(moved, `${now}\n`); } catch { /* the hold is lost, not the move */ }
       logChoice(env, box, req, c.host, "load", [`${from}=load ${h.load1}/${h.load5} on ${h.cpus}`, ...c.notes]);
       name = c.host; spare = c.room.slice(1); fresh = true;
       return true;
