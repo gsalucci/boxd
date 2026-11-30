@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.97
+
+- **A worktree leaves a host that has been overloaded for minutes.** A placed container worktree moved only when its host had no memory
+  for the call, so on 30 Nov builds waited behind one host at load 20 to 52 on 16 processors for hours while the other idled. Now, at most
+  once in 5 minutes per worktree, a call asks its host's load; when it is above the processors now and over 5 minutes, and another host
+  with room is idle (load below a quarter of its processors, or asleep), the worktree moves there and one line says so and that the
+  next build starts cold. Decided after asking the agents that use boxd; their limits are kept: never while a run of the box still runs
+  on the old host, never for a worktree placed with `--host` (that now pins it), never for a call with `BOXD_STAY=1`, for scripts whose
+  calls must stay together. A normal call pays one `pod status` at most every 5 minutes.
+
 ## 0.4.96
 
 - **`box --git` run from a git hook no longer damages the worktree.** git gives a hook `GIT_DIR` and `GIT_INDEX_FILE`, and the git calls

@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.96";
+export const VERSION = "0.4.97";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -176,6 +176,11 @@ container or, with --vm, a small virtual machine; the same box on every call) an
                    with a card; no server with room: exit 75 with one reason per server. A worktree whose server has no room
                    moves to one that has by itself (one line says so), unless its box still holds a machine, a container
                    or a run there, or the call named a server (--host, $BOXD_HOST); then exit 75 and the command that moves it.
+                   A container worktree whose server has been overloaded (load now and over 5 minutes above its processors)
+                   moves to an idle server with room (load below a quarter of its processors, or asleep), one line says so and
+                   that its next build starts cold; asked at most once in 5 minutes; never while a run of its box still runs
+                   there, nor for a worktree placed with --host (pinned), nor for a call with BOXD_STAY=1 (a script whose calls
+                   must stay together sets it).
                    A server that cannot be reached (ssh got no answer) ends the call with exit 255 and starts nothing; the
                    placement --host just made is undone, and a placed worktree is told which servers have room
   --pod <name>     use this box instead of the one derived from the worktree. For box gc the box belongs to the
@@ -1812,6 +1817,35 @@ export function main(args: string[], env: Env = process.env, inner?: { run: stri
       const none = c && !("host" in c) ? `box: no other build server has room\n${[...c.refusal, ...(c.wait ? roomHint(others, req, wait) : [])].map((l) => `  ${l}\n`).join("")}` : "";
       return { c, move, none };
     };
+    // A placed worktree whose host has been overloaded for minutes moves to an idle host with room (owner decision 1 Dec, after asking
+    // the users: on 30 Nov one host ran at load 20 to 52 on 16 processors for hours while the other idled, and a wait there cost one user more
+    // than a cold build of 2 to 5 minutes). Overloaded: load1 and load5 both above the processors. Idle: asleep, or load1 below a quarter of
+    // them. Never while a run of this box still runs there or a machine of it is there, never for a placement made with --host (pinned) or a
+    // call with BOXD_STAY=1. Asked at most once in 5 minutes per worktree, so a normal call pays no round trip.
+    const pinFile = path.join(gitDir, "boxd-host-pinned");
+    const loadMove = async (from: string): Promise<boolean> => {
+      const stamp = path.join(gitDir, "boxd-load-checked"), now = Number(env.BOXD_NOW) || Date.now();
+      if (readOr(pinFile) === from || now - (Number(readOr(stamp)) || 0) < 300_000) return false;
+      try { writeFileSync(stamp, `${now}\n`); } catch { return false; }
+      const own = await probe(from, env), o = own.status === undefined ? undefined : parseStatus(own.status);
+      if (!o || !(Number(o.cpus) > 0 && Number(o.load1) > Number(o.cpus))) return false;   // one question; the rest only for a host busy now
+      const [seen, rep] = await Promise.all([Promise.all(order.filter((n) => n !== from).map((n) => probe(n, env))), ask(from, "pod report")]);
+      if (rep.code !== 0 || !rep.out.startsWith("host\t")) return false;
+      const lines = rep.out.split("\n"), h = parseStatus(lines[0] as string), cpus = Number(h.cpus);
+      if (!(cpus > 0 && Number(h.load1) > cpus && Number(h.load5) > cpus)) return false;
+      if (lines.some((l) => { const p = parseStatus(l); return p.box === box && ((l.startsWith("run\t") && p.state === "running") || (l.startsWith("box\t") && p.engine === "vm")); })) return false;
+      const idle = seen.filter((s) => { const p = s.status === undefined ? undefined : parseStatus(s.status); return s.state === "asleep" || (s.state === "awake" && p !== undefined && Number(p.cpus) > 0 && Number(p.load1) < Number(p.cpus) / 4); });
+      const c = choose(idle, req);
+      if (!("host" in c)) return false;
+      const t = idle.find((s) => s.name === c.host), tp = t?.status === undefined ? undefined : parseStatus(t.status);
+      process.stderr.write(`box: ${from} is overloaded (load ${h.load1} now, ${h.load5} over 5 minutes, on ${h.cpus} processors) and ${c.host} is ${tp ? `idle (load ${tp.load1} on ${tp.cpus})` : "asleep"}; this worktree moves to ${c.host} and its next build there starts cold; its box on ${from} stays until that host's time limit (--host ${from} pins it there, BOXD_STAY=1 keeps one call where it is)\n`);
+      place(gitDir, c.host, false);
+      logChoice(env, box, req, c.host, "load", [`${from}=load ${h.load1}/${h.load5} on ${h.cpus}`, ...c.notes]);
+      name = c.host; spare = c.room.slice(1); fresh = true;
+      return true;
+    };
+    if (src.how === "flag") try { writeFileSync(pinFile, `${name}\n`); } catch { /* shortcut: an unwritable git folder leaves the worktree unpinned, as it leaves it unplaced */ }
+    else if (src.how === "placed" && name !== undefined && !req.vm && order.length > 1 && env.BOXD_STAY !== "1") await loadMove(name);
     if (src.how === "flag" && order.length > 1 && readOr(placedFile) !== name) {
       // Said, as the automatic move is: a call that only looks (box --host <name> sh -c ls) moves the worktree too (seen 29 Nov).
       if (before) process.stderr.write(`box: --host moves this worktree from ${before} to ${name}: later calls go there; its box on ${before} stays until that host's time limit (box drop --host ${before} removes it now)\n`);

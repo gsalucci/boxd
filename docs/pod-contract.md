@@ -1133,6 +1133,18 @@ Owner decisions 2026-11-13; the reasoning is in `docs/designs/load-management.md
   2 KB of stderr for this; on a terminal ssh merges stderr into stdout, so there is no retry and no hint), nothing ran, so the
   client syncs to the next host with room from the same probe and runs there, once per remaining host, recording each. With no
   host left it prints why and exits 75, and a placement this call made is removed.
+- **A placed container worktree whose host is overloaded moves to an idle one** (from 0.4.97; owner decision 1 Dec after asking the users: on 30 Nov
+  one host ran at load 20 to 52 on 16 processors for hours while the other idled, and a wait there cost a user more than a cold build of 2 to
+  5 minutes). Before a call of a worktree placed by an earlier choice (not `--host`, not `$BOXD_HOST`, not `--vm`), with two or more hosts
+  registered and `BOXD_STAY` not `1`, the client asks at most once in 5 minutes per worktree (the time of the last check in
+  `<git dir>/boxd-load-checked`, milliseconds): first that host's `pod status`; only when its `load1` is above its `cpus`, that host's `pod report`
+  and the other hosts' `pod status`. It moves when the host line of the report has `load1` and `load5` both above `cpus`, the report lists
+  no `run` line of this box with `state=running` and no `box` line of it with `engine=vm`, and the normal choice among the other hosts that
+  are asleep or have `load1` below a quarter of their `cpus` finds one with room. Then it prints one line on standard error first:
+  `box: <old> is overloaded (load <l1> now, <l5> over 5 minutes, on <n> processors) and <new> is idle (load <l> on <n>); this worktree moves to <new> and its next build there starts cold; its box on <old> stays until that host's time limit (--host <old> pins it there, BOXD_STAY=1 keeps one call where it is)`
+  (`is asleep` for a sleeping host), records the placement, logs reason `load` in `choices.log`, and runs the call there (a lost race
+  there drops the placement, as for a placement the call made). A call with `--host <name>` writes `<git dir>/boxd-host-pinned` with that
+  name; while it names the placed host, the worktree is pinned and this rule leaves it alone.
 - **A call with `--host <name>` moves the worktree** when two or more hosts are registered and the worktree was placed on another one:
   the placement becomes `<name>` (reason `moved` in `choices.log`) and, from 0.4.95, the client prints one line on standard error first:
   `box: --host moves this worktree from <old> to <new>: later calls go there; its box on <old> stays until that host's time limit (box drop --host <old> removes it now)`.

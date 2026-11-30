@@ -198,7 +198,7 @@ lop() { # <case name> <hosts2 words>: three samples of a fresh watch directory, 
 }
 lop busy 16 29.6 yes 12 0.3 yes
 [ -z "$(cat "$T/l-busy.1")" ] && ok "lopsided load: silent at the first sample" || bad "lopsided load at the first sample: $(cat "$T/l-busy.1")"
-has "lopsided load: the warning at the second sample" "WARN	tower: load 29.6 on 16 processors while laptop has room and load 0.3 on 12; builds are not spreading (a caller pinning with --host, placements made while laptop had no room, or calls placed seconds apart before the load average rose)" "$(cat "$T/l-busy.2")"
+has "lopsided load: the warning at the second sample" "WARN	tower: load 29.6 on 16 processors while laptop has room and load 0.3 on 12; builds are not spreading (a caller pinning with --host, placements made while laptop had no room, calls placed seconds apart before the load average rose, or many runs at once in boxes already placed there)" "$(cat "$T/l-busy.2")"
 [ -z "$(cat "$T/l-busy.3")" ] && ok "lopsided load: shown once" || bad "lopsided load repeated: $(cat "$T/l-busy.3")"
 lop reverse 16 1.3 yes 12 21 yes
 has "the reverse: the other host is the busy one" "WARN	laptop: load 21 on 12 processors while tower has room and load 1.3 on 16" "$(cat "$T/l-reverse.2")"

@@ -1153,7 +1153,8 @@ test("precedence: BOXD_HOST is for this call only and records nothing; --recreat
   go(rp, s, ["true"]); // placed on tower by order
   assert.equal(rp.placed(), "tower\n");
   const re = go(rp, s, ["--recreate", "--no-sync", "true"]);
-  assert.deepEqual(re.calls, [runLine(rp, "tower", "--recreate")]);
+  assert.deepEqual(rest(re.calls), [runLine(rp, "tower", "--recreate")]);
+  assert.deepEqual(probes(re.calls), ["ssh -o ConnectTimeout=3 -o BatchMode=yes boxd-tower pod status"], "the load check of a placed worktree: its own host, once in 5 minutes");
   writeFileSync(path.join(rp.cwd, ".git/boxd-host"), "gone\n");
   const again = go(rp, s, ["--no-sync", "true"]);
   assert.equal(probes(again.calls).length, 2);
@@ -3553,6 +3554,56 @@ test("--host naming another host than the placed one says the worktree moves, on
   assert.ok(!again.err.includes("moves this worktree"), again.err);
   const f = go(first, s, ["--host", "laptop", "--no-sync", "true"]);
   assert.ok(!f.err.includes("moves this worktree"), f.err);
+});
+
+// Owner decision of 1 Dec, after asking the users: a placed worktree whose host has been overloaded for minutes moves to an idle host.
+// Night of 30 Nov: one host at load 20 to 52 on 16 processors for hours while the other idled; a cold build costs that user 2 to 5 minutes.
+const loaded = (load1: string) => FREE.replace(/load1=[^\t]+/, `load1=${load1}`);
+const towerReport = (l1: string, l5: string, ...rows: string[]) => `host\tversion=0.4.97\tengines=container,vm\tcpus=8\tload1=${l1}\tload5=${l5}\n${rows.map((r) => `${r}\n`).join("")}`;
+const LOAD_LINE = "box: tower is overloaded (load 20.5 now, 18.2 over 5 minutes, on 8 processors) and laptop is idle (load 0.10 on 8); this worktree moves to laptop and its next build there starts cold; its box on tower stays until that host's time limit (--host tower pins it there, BOXD_STAY=1 keeps one call where it is)\n";
+function overloaded(laptopLoad = "0.10") {
+  const s = servers([{ name: "tower", status: loaded("20.5") }, { name: "laptop", status: loaded(laptopLoad) }]), rp = newRepo();
+  placedOn(rp, "tower");
+  return { s, rp };
+}
+
+test("load: a placed worktree whose host is overloaded now and over 5 minutes moves to an idle host with room, says so, and asks again only after 5 minutes", () => {
+  const { s, rp } = overloaded();
+  hostFile(s, "tower", "report", towerReport("20.5", "18.2", `box\tbox=${rp.box}\tengine=container\tstate=running\tbusy=no\truns=1`, `run\tbox=${rp.box}\tid=r1\tstate=ended\texit=0`));
+  const r = go(rp, s, ["true"], { BOXD_NOW: "1800000000000" });
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.err.startsWith(LOAD_LINE), r.err);
+  assert.deepEqual(otherThanReport(r.calls).filter((c) => !c.endsWith(" pod status")), [sync(rp, "laptop"), runLine(rp, "laptop")]);
+  assert.equal(rp.placed(), "laptop\n");
+  assert.deepEqual(choices(s).map((l) => [l[3], l[4]]), [["laptop", "load"]]);
+  placedOn(rp, "tower");   // as if it were placed there again: within 5 minutes nobody is asked and it stays
+  const again = go(rp, s, ["true"], { BOXD_NOW: String(1800000000000 + 299_000) });
+  assert.equal(reports(again.calls, "tower"), 0);
+  assert.equal(rp.placed(), "tower\n");
+  const later = go(rp, s, ["true"], { BOXD_NOW: String(1800000000000 + 301_000) });
+  assert.equal(reports(later.calls, "tower"), 1);
+  assert.equal(rp.placed(), "laptop\n");
+});
+
+test("load: it stays put for a spike, a running run of its box, a machine of it, a busy other host, BOXD_STAY=1 and a placement made with --host", () => {
+  const cases: [string, string, string[], Record<string, string>, string?][] = [
+    ["a spike: load5 at or below the processors", towerReport("20.5", "8"), [], {}],
+    ["a detached run of this box still running", towerReport("20.5", "18.2", "RUN"), [], {}],
+    ["a machine of this box on the old host", towerReport("20.5", "18.2", "VM"), [], {}],
+    ["the other host is not idle (load 2 on 8)", towerReport("20.5", "18.2"), [], {}, "2.00"],
+    ["BOXD_STAY=1", towerReport("20.5", "18.2"), [], { BOXD_STAY: "1" }],
+    ["placed with --host", towerReport("20.5", "18.2"), ["--host", "tower"], {}],
+  ];
+  for (const [why, report, first, env, laptopLoad] of cases) {
+    const { s, rp } = overloaded(laptopLoad);
+    hostFile(s, "tower", "report", report.replace("RUN", `run\tbox=${rp.box}\tid=r1\tstate=running\texit=-`).replace("VM", `box\tbox=${rp.box}\tengine=vm\tstate=stopped\tbusy=no\truns=0`));
+    if (first.length) assert.equal(go(rp, s, [...first, "true"], { BOXD_NOW: "1700000000000" }).code, 0, why);
+    const r = go(rp, s, ["true"], { BOXD_NOW: "1800000000000", ...env });
+    assert.equal(r.code, 0, `${why}: ${r.err}`);
+    assert.ok(!r.err.includes("overloaded"), `${why}: ${r.err}`);
+    assert.equal(rp.placed(), "tower\n", why);
+    assert.ok(r.calls.includes(runLine(rp, "tower")), `${why}: ran on tower`);
+  }
 });
 
 test("does not move when no other host has room: the old text with the reasons", () => {

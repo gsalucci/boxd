@@ -173,7 +173,7 @@ sample() {
       { n++; h[n] = $1; c[n] = $2; l[n] = $3; r[n] = $4; ok[n] = (c[n] ~ /^[0-9]+$/ && c[n] + 0 > 0 && l[n] ~ /^[0-9]+(\.[0-9]+)?$/) }
       END { for (i = 1; i <= n; i++) { if (!ok[i] || l[i] + 0 <= c[i] + 0) continue
         for (j = 1; j <= n; j++) if (j != i && ok[j] && r[j] == "yes" && l[j] * 2 < c[j]) {
-          printf "2\tWARN\t%s:lopsided\t%s: load %s on %s processors while %s has room and load %s on %s; builds are not spreading (a caller pinning with --host, placements made while %s had no room, or calls placed seconds apart before the load average rose)\n", h[i], h[i], l[i], c[i], h[j], l[j], c[j], h[j]; break } } }'
+          printf "2\tWARN\t%s:lopsided\t%s: load %s on %s processors while %s has room and load %s on %s; builds are not spreading (a caller pinning with --host, placements made while %s had no room, calls placed seconds apart before the load average rose, or many runs at once in boxes already placed there)\n", h[i], h[i], l[i], c[i], h[j], l[j], c[j], h[j]; break } } }'
     if [ -f "$STATE/choices.log" ]; then
       { read -r prev < "$D/state/choices.line"; } 2>/dev/null || prev=$(( $(wc -l < "$STATE/choices.log") + 1 ))   # first sample: only what comes after it
       choices "$STATE/choices.log" "$prev"; echo $(( $(wc -l < "$STATE/choices.log") + 1 )) > "$D/state/choices.line"
