@@ -687,13 +687,18 @@ Since 0.4.0. A box can run a server of its own (a desktop with x11vnc on 5900, a
   gives 125 with one line (`no box <box>`, `box <box> is not running`); a `vm` box gives 125 `forward is for container boxes`
   (shortcut: a vm box has no host-side network namespace to enter; when a vm box needs a viewer, relay through `msb exec`). The relay is the
   host's own socat inside the box's network namespace, so any image works without socat in it:
-  `podman unshare nsenter --net=/proc/<pid>/ns/net socat - TCP:127.0.0.1:<port>`, `<pid>` being the box's init process
+  `podman unshare nsenter --net=/proc/<pid>/ns/net socat -d -d - TCP:127.0.0.1:<port>`, `<pid>` being the box's init process
   (`podman container inspect --format '{{.State.Pid}}'`); `podman unshare` enters the build account's user namespace, which owns the
   box's network namespace. `socat` is a dependency of `boxd-server`.
 - **Held like a foreground call.** For the life of the channel the call holds a shared lock on `jobs/<box>/.running` (the reaper,
   retention and the dashboard see the box busy) and runs under `boxd-keepawake` (the sleep module leaves the host awake); it touches
   `.last-used` on open and on end. Since 0.4.80 it also holds a shared lock on `jobs/<box>/.forwarding` (made when missing) for the life of the channel and touches `jobs/<box>/.forwarded` on open and on end: the trace that a run started with `--idle-exit` looks for (see `pod run`), independent of `.last-used`, which other calls touch too. A hangup, termination or broken pipe ends the relay.
-- **It ends when the channel ends.** The ssh session closing closes standard input; socat then ends and so does the call.
+- **It ends when the channel ends.** The ssh session closing closes standard input; socat then ends and so does the call. Since 0.4.99
+  it also ends the moment the box's server ends the connection: socat alone waits half a second (its `-t`) for the caller to end too,
+  and a request the caller sends on that dead connection meanwhile (an HTTP client reusing a kept-alive connection) was lost, 29 of 47
+  model requests on 2 December 2026. The call reads socat's notices (`-d -d`) and ends socat (SIGTERM) on `N socket 2 (fd <n>) is at EOF`;
+  by then everything socat read from the server is written to the caller. That end is exit and log `0`; the notices and socat's
+  `W exiting on signal 15` are not passed on. An end on the caller's side keeps the half second for the reply.
 - **Call log.** One line per channel in the nine columns, command column `forward <port>`, written when the channel ends (exit code of
   the relay, `129` when hung up). Nothing per byte. Since 0.4.87 socat's error output is kept in `jobs/<box>/.forward-err.<random>` for the
   life of the channel and passed on to the caller when it ends (then removed). socat exits 1 both for a closed port and for a caller that

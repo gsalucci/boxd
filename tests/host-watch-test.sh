@@ -211,4 +211,11 @@ for c in balanced nobusy noroom blank words; do
   out=$(cat "$T/l-$c".[123]); hasnot "no lopsided warning: $c" "lopsided\|builds are not spreading" "$out"
 done
 
+# A `box hosts` that never ends (1 December 2026: one froze at start and the loop took no sample for 25 minutes) is
+# ended at the call limit: the sample finishes with a warning instead of waiting. The fake never ends, so the limit always fires.
+mkdir -p "$T/bin3"; printf '#!/bin/sh\nexec sleep 1000\n' > "$T/bin3/box"; chmod +x "$T/bin3/box"
+out=$(HOST_WATCH_CALL_LIMIT=1 PATH=$T/bin3:$PATH HOST_WATCH_DIR=$T/hang BOXD_STATE=$T/nostate $W); rc=$?
+[ "$rc" = 0 ] && ok "a frozen box hosts: the sample ends" || bad "a frozen box hosts: exit $rc"
+has "a frozen box hosts: the warning names the limit" "WARN	\`box hosts\` did not finish in 1 seconds and was ended" "$out"
+
 [ "$fails" = 0 ] && echo "ALL OK" || { echo "$fails FAILED"; exit 1; }

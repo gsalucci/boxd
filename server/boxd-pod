@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.98
+VERSION=0.4.99
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -1943,8 +1943,36 @@ pod_run() {
 # in the build account's user namespace, which owns it), so any image works. Never creates or starts a box. Held like a
 # foreground call: shared lock on .running and boxd-keepawake, so the reaper and the sleep module leave a viewer alone.
 # shortcut: container boxes only (a vm box has no host-side namespace to enter), when a vm box needs a viewer: relay through msb exec.
+# The server's end of the connection ends the channel at once: socat alone waits its half second (-t) for the caller's end
+# first, and a request the caller sends on that dead connection meanwhile is lost (an HTTP client reusing a kept-alive
+# connection, 2 December 2026: 29 of 47 model requests). fwd_watch reads socat's notices (-d -d) and ends socat when the
+# second address (the box's port) reports end of file: by then everything socat read from the server is written to the
+# caller. An end on the caller's side keeps the half second for the reply. The other lines go to the file $1, to be passed on.
+# Exit status: 1 the server ended the connection, plus 2 for an error on the caller's side, standard input (0) or output (1).
+# The call decides on that status, never on the file, which may take no more bytes (a full disk).
+fwd_watch() {
+    local line f=0 caller=' E (read\(0|write\(1),'
+    exec 5>&- 8>&- >>"$1"   # holds none of the box's locks
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ $line =~ socat\[([0-9]+)\]\ N\ socket\ 2\ \(fd\ [0-9]+\)\ is\ at\ EOF ]]; then
+            f=$((f | 1)); kill -TERM "${BASH_REMATCH[1]}" 2>/dev/null
+        fi
+        [[ ! $line =~ $caller ]] || f=$((f | 2))
+        [[ ! $line =~ socat\[[0-9]+\]\ [ND]\  ]] || continue
+        (( f & 1 )) && [[ $line == *" W exiting on signal 15" ]] && continue
+        printf '%s\n' "$line" 2>/dev/null
+    done
+    return "$f"
+}
+# Ends a process and everything it started, the youngest first: flock (boxd-keepawake) and podman unshare each leave their
+# child running when they are the one that is killed.
+fwd_kill() {
+    local p
+    for p in $(ps -o pid= --ppid "$1"); do fwd_kill "$p"; done
+    kill -TERM "$1" 2>/dev/null
+}
 pod_forward() {
-    local box=${1:-} port=${2:-} name J st pid ep gone="" rc err why=""
+    local box=${1:-} port=${2:-} name J st pid ep wp="" ws=0 gone="" rc err why=""
     CALL_T0=${EPOCHREALTIME//[!0-9]/} CALL_BOX=$box CALL_ENGINE=container CALL_CMD="forward ${port:0:6}"
     [[ $box =~ $BOX_RE ]] || die "bad box name"
     [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || die "bad port"
@@ -1969,19 +1997,29 @@ pod_forward() {
     # signal reaches a session without a terminal. Its error line tells them apart, so it is kept and passed on when the channel ends.
     err=$(mktemp "$J/.forward-err.XXXXXX" 2>/dev/null) || err=""
     trap 'gone=1' HUP TERM PIPE INT
-    boxd-keepawake podman unshare nsenter "--net=/proc/$pid/ns/net" socat - "TCP:127.0.0.1:$port" <&0 2>"${err:-/dev/stderr}" &
-    ep=$!
+    if [ -n "$err" ]; then   # standard error goes to the watcher; $! below stays the relay itself
+        exec 9> >(fwd_watch "$err"); wp=$!
+        boxd-keepawake podman unshare nsenter "--net=/proc/$pid/ns/net" socat -d -d - "TCP:127.0.0.1:$port" <&0 2>&9 9>&- &
+        ep=$!
+        exec 9>&-
+    else
+        boxd-keepawake podman unshare nsenter "--net=/proc/$pid/ns/net" socat - "TCP:127.0.0.1:$port" <&0 &
+        ep=$!
+    fi
     wait "$ep"; rc=$?
     if [ -n "$gone" ]; then
         trap '' HUP TERM PIPE INT
-        pkill -TERM -P "$ep" 2>/dev/null   # podman unshare leaves its child running when it is the one that is killed
-        kill -TERM "$ep" 2>/dev/null; wait "$ep" 2>/dev/null
+        fwd_kill "$ep"; wait "$ep" 2>/dev/null
         rc=129
+    elif [ -n "$wp" ]; then
+        wait "$wp"; ws=$?
     fi
+    # The server ended the connection and fwd_watch ended socat (143): a normal end.
+    case $ws in 1|3) [ "$rc" != 143 ] || rc=0 ;; esac
+    # The caller is gone: exit 129 as for a hangup (box serve's probes need 1 only for a closed port).
+    case $ws in 2|3) [ "$rc" != 1 ] || { rc=129 why="caller gone"; } ;; esac
     if [ -n "$err" ]; then
-        cat "$err" >&2 2>/dev/null
-        # An error on the caller's side, standard input (0) or output (1): the caller is gone, exit 129 as for a hangup (box serve's probes need 1 only for a closed port).
-        [ "$rc" != 1 ] || ! grep -q ' E \(read(0\|write(1\),' "$err" || { rc=129 why="caller gone"; }
+        [ ! -s "$err" ] || cat "$err" >&2
         rm -f "$err"
     fi
     touch "$J/.last-used" "$J/.forwarded"

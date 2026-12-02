@@ -24,7 +24,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-export const VERSION = "0.4.98";
+export const VERSION = "0.4.99";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -1121,8 +1121,8 @@ function startForward(HOST, box, boxPort, localPort) {
         sock.on("close", () => { socks.delete(sock); child.kill("SIGTERM"); });
         gone.push(new Promise((done) => child.on("close", () => {
             kids.delete(child);
-            sock.destroy();
-            done();
+            sock.destroySoon();
+            done(); // after the queued reply is written: the channel can end right after its last byte
             const msg = err.trim();
             if (/unknown command/.test(msg))
                 process.stderr.write(`${OLDER}\n`);
@@ -1389,7 +1389,7 @@ async function serveCall(args, env) {
                         open(false); // open() checks that the client is still there: it may have hung up during the wait
                 }
                 else {
-                    sock.destroy();
+                    sock.destroySoon(); // flush the reply first: since 0.4.99 the host ends the channel right after the server closes
                     const msg = err.trim();
                     if (msg && !stopping)
                         process.stderr.write(`${/unknown command/.test(msg) ? OLDER : msg}\n`);

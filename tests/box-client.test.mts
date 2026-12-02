@@ -125,6 +125,7 @@ fi
 const fwdFake = `if [ -n "\${FAKE_FWD_DIR:-}" ]; then
   case "$*" in *" pod forward "*)
     [ -z "\${FAKE_FWD_ERR:-}" ] || { echo "$FAKE_FWD_ERR" >&2; exit 125; }
+    [ -z "\${FAKE_FWD_REPLY:-}" ] || { printf %s "$FAKE_FWD_REPLY"; exit 0; }
     echo $$ > "$FAKE_FWD_DIR/pid.$$"; exec cat;; esac
 fi
 `;
@@ -168,6 +169,7 @@ const serveFake = `if [ -n "\${FAKE_SERVE_DIR:-}" ]; then
         if [ "$n" -lt "$(cat "$D/http")" ]; then [ -z "\${BOXD_SERVE_CLOCK:-}" ] || echo $(( $(cat "$BOXD_SERVE_CLOCK") + 1000 )) > "$BOXD_SERVE_CLOCK"; printf 'HTTP/1.0 503 Loading model\\r\\n\\r\\n'; else printf 'HTTP/1.0 200 OK\\r\\n\\r\\nok'; fi
         exit 0
       fi
+      if [ -f "$D/port.open" ] && [ -f "$D/reply" ]; then cat "$D/reply"; exit 0; fi
       if [ -f "$D/port.open" ]; then echo $ > "$D/pid.$"; exec cat; fi
       [ -z "\${BOXD_SERVE_CLOCK:-}" ] || echo $(( $(cat "$BOXD_SERVE_CLOCK") + 1000 )) > "$BOXD_SERVE_CLOCK"
       echo "E connect: Connection refused" >&2; exit 1;;
@@ -2030,6 +2032,34 @@ test("box vnc without xdg-open prints the address instead", async () => {
 });
 
 // box serve: a server in a box that starts on the first connection and is stopped by the host when unused. The fake ssh plays the server
+// The channel can end right after its last byte, with the reply still queued for the local connection. This preload holds every
+// write to an accepted connection until a child process has closed and its listeners have run: a reply the client then discards is lost.
+const holdWrites = path.join(root, "hold-writes.cjs");
+writeFileSync(holdWrites, `const net = require("node:net"), { ChildProcess } = require("node:child_process");
+const held = [];
+for (const m of ["_write", "_writev"]) {
+  const real = net.Socket.prototype[m];
+  net.Socket.prototype[m] = function (...a) { if (!this.server) return real.apply(this, a); held.push(() => real.apply(this, a)); };
+}
+const emit = ChildProcess.prototype.emit;
+ChildProcess.prototype.emit = function (name, ...a) { const r = emit.call(this, name, ...a); if (name === "close") for (const w of held.splice(0)) w(); return r; };
+`);
+async function readAll(port: number) {
+  const s = net.connect(port, "127.0.0.1"); let got = "";
+  s.on("data", (d: Buffer) => { got += d; }); s.on("error", () => {});
+  await once(s, "close");
+  return got;
+}
+
+test("box forward writes out the reply it still holds when the channel has ended", async (t) => {
+  const c = startClient(["forward", "--pod", "pbox", "0", "8080"], { FAKE_FWD_DIR: mkdtempSync(path.join(root, "fwd-")), FAKE_FWD_REPLY: "last words", NODE_OPTIONS: `--require=${holdWrites}` });
+  t.after(() => { c.child.kill("SIGKILL"); });
+  const port = Number((await c.until(/forwarding 127\.0\.0\.1:(\d+)/))[1]);
+  assert.equal(await readAll(port), "last words");
+  c.child.kill("SIGTERM");
+  assert.equal(await c.exit, 0);
+});
+
 // (see serveFake); every wait is on an event: a call in the log, a byte, a close, an exit. The probe of the port is a `pod forward` call with no input:
 // the fake exits 0 (cat at once at end of file) for an open port and 1 for a closed one, so nothing here waits on a time.
 // box serve starts its server through the client's own run path, which asks git for the worktree: git is on PATH here, nothing else real.
@@ -2074,6 +2104,16 @@ test("box serve: the first connection starts the run once with --idle-exit and t
   assert.equal(countOf("log"), 0, "a server believed up is not asked about");
   assert.equal(serveCalls().filter((l) => l.includes(" pod forward ")).length, 4, "one channel more, no probe");
   a.s.destroy(); b.s.destroy();
+  c.child.kill("SIGTERM");
+  assert.equal(await c.exit, 0);
+});
+
+test("box serve writes out the reply it still holds when the channel has ended", async (t) => {
+  const env = serveEnv({ NODE_OPTIONS: `--require=${holdWrites}` });
+  writeFileSync(path.join(env.FAKE_SERVE_DIR as string, "reply"), "last words");
+  const { c, port } = await serving(env);
+  t.after(() => { c.child.kill("SIGKILL"); });
+  assert.equal(await readAll(port), "last words");
   c.child.kill("SIGTERM");
   assert.equal(await c.exit, 0);
 });

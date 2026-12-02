@@ -84,8 +84,17 @@ case $1 in
         [ "$2" = nsenter ] || { [ "$2" = du ] && [ -n "${FAKE_DU_EXIT:-}" ] && exit "$FAKE_DU_EXIT"; shift; exec "$@"; }   # FAKE_DU_EXIT=<n>: the size measurement fails
         [ -z "${FAKE_FWD_PROBE:-}" ] || { flock -n -x "$FAKE_FWD_PROBE" true && echo free || echo busy; } > "$FAKE_FWD_PROBE.probe"
         [ -z "${FAKE_FWD_HOLD:-}" ] || { : > "$FAKE_FWD_HOLD.in"; read -r _ <"$FAKE_FWD_HOLD"; }   # FAKE_FWD_HOLD=<fifo>: the relay stays open until a line is written to it
+        # FAKE_FWD_TREE=<fifo>: the relay is a grandchild, as under flock and podman unshare; it alone holds the fifo open while it lives
+        [ -z "${FAKE_FWD_TREE:-}" ] || { bash -c 'sleep 30 > "$1" 2>/dev/null & wait' _ "$FAKE_FWD_TREE" & wait; exit 0; }
         [ -z "${FAKE_FWD_OUT:-}" ] || printf %s "$FAKE_FWD_OUT"
         [ -z "${FAKE_FWD_ERR:-}" ] || echo "$FAKE_FWD_ERR" >&2   # FAKE_FWD_ERR=<line>: socat's error line, as socat 1.8 writes it
+        # FAKE_FWD_CLOSE=<file>: the server ends the connection; like socat this relay then waits (here until it is ended), and the file records how it ended
+        if [ -n "${FAKE_FWD_CLOSE:-}" ]; then
+            trap 'echo TERM > "$FAKE_FWD_CLOSE"; kill "$sp" 2>/dev/null; echo "2026/12/02 21:26:01 socat[$$] W exiting on signal 15" >&2; exit 143' TERM
+            sleep 30 & sp=$!
+            echo "2026/12/02 21:26:01 socat[$$] N socket 2 (fd 7) is at EOF" >&2
+            wait "$sp"; echo "waited out" > "$FAKE_FWD_CLOSE"; exit 0
+        fi
         exit "${FAKE_FWD_EXIT:-0}" ;;
     rmi) [ "${FAKE_RMI_REFUSE:-}" != "$2" ] || exit 1 ;;   # an image a box uses is refused, as the real engine does
     images) cat "${FAKE_IMAGE_LIST:-/dev/null}" ;;   # the named images of the store, one reference per line
@@ -208,6 +217,13 @@ case "$*" in
   *) exec /usr/bin/stat "$@" ;;
 esac
 FAKE
+# FAKE_FWD_FULL=1: the file pod forward makes for socat's lines refuses every write, as on a full disk
+cat > "$T/bin/mktemp" <<FAKE
+#!/bin/sh
+case "\${FAKE_FWD_FULL:-} \$*" in "1 "*/.forward-err.*) f=\${1%XXXXXX}full; ln -s /dev/full "\$f" && echo "\$f"; exit ;; esac
+exec $(command -v mktemp) "\$@"
+FAKE
+chmod +x "$T/bin/mktemp"
 cat > "$T/bin/boxd-keepawake" <<'FAKE'
 #!/bin/sh
 echo boxd-keepawake >> "$FAKE_KEEP"
@@ -452,6 +468,37 @@ fwd "2026/11/27 03:23:20 socat[24830] E TCP:127.0.0.1:8080: Connection refused"
 eq "forward: a closed port stays exit 1, the refusal passed on" "1|1||1|0" "$lg"
 fwd "2026/11/27 03:23:20 socat[24830] E read(5, 0x55d971e70000, 8192): Connection reset by peer"
 eq "forward: a reset on the box's side stays exit 1" "1|1||1|0" "$lg"
+# socat's notices (-d -d) are read, not passed on: an end on the caller's side changes nothing
+setup; mkdir -p "$W/jobs/$box" "$W/cache"; echo "docker.io/library/debian:stable-slim running" > "$FAKE_STATE/pod-$box"
+CASE_ENV=(FAKE_CPID=4242 "FAKE_FWD_ERR=2026/12/02 21:26:01 socat[24830] N socket 1 (fd 0) is at EOF"); pod "pod forward $box 8080"; CASE_ENV=()
+eq "forward: a notice is not passed to the caller and the end stays exit 0" "0|0|0" "$rc|$(cut -f5 "$W/cache/calls.log")|$(grep -c socat "$T/e/err")"
+# The server ends the connection: the relay is ended at once, not after socat's half second, so a request the caller sends next
+# cannot go into a dead connection (2 December 2026). The fake waits until it is ended; ended means TERM, the channel is exit 0.
+setup; mkdir -p "$W/jobs/$box" "$W/cache"; echo "docker.io/library/debian:stable-slim running" > "$FAKE_STATE/pod-$box"
+CASE_ENV=(FAKE_CPID=4242 "FAKE_FWD_CLOSE=$T/closed"); pod "pod forward $box 8080"; CASE_ENV=()
+eq "forward: the server's end ends the relay (TERM), the channel is exit 0, logged 0, nothing passed to the caller" \
+    "TERM|0|0|0" "$(cat "$T/closed")|$rc|$(cut -f5 "$W/cache/calls.log")|$(grep -c socat "$T/e/err")"
+rm -f "$T/closed"
+# A hangup or termination of the call ends the whole relay, not only the processes next to the call.
+setup; mkdir -p "$W/jobs/$box" "$W/cache"; echo "docker.io/library/debian:stable-slim running" > "$FAKE_STATE/pod-$box"
+mkfifo "$T/alive"
+env FAKE_CPID=4242 "FAKE_FWD_TREE=$T/alive" SSH_ORIGINAL_COMMAND="pod forward $box 8080" bash "$POD" </dev/null >/dev/null 2>&1 &
+c=$!
+exec 7<"$T/alive"   # returns once the relay has opened it
+kill -TERM "$c"; wait "$c"; rc=$?
+read -r -t 10 -u 7 _; r=$?   # 1: end of file, the relay is gone; above 128: it still runs
+exec 7<&-
+eq "forward: a termination of the call ends the relay and the call exits 129" "129|1" "$rc|$r"
+rm -f "$T/alive"
+# The file of socat's lines takes no byte (a full disk): how the channel ended is still known.
+setup; mkdir -p "$W/jobs/$box" "$W/cache"; echo "docker.io/library/debian:stable-slim running" > "$FAKE_STATE/pod-$box"
+CASE_ENV=(FAKE_CPID=4242 FAKE_FWD_FULL=1 "FAKE_FWD_CLOSE=$T/closed"); pod "pod forward $box 8080"; CASE_ENV=()
+eq "forward: full disk, the server's end is still exit 0" "TERM|0|0" "$(cat "$T/closed")|$rc|$(cut -f5 "$W/cache/calls.log")"
+rm -f "$T/closed"
+setup; mkdir -p "$W/jobs/$box" "$W/cache"; echo "docker.io/library/debian:stable-slim running" > "$FAKE_STATE/pod-$box"
+CASE_ENV=(FAKE_CPID=4242 FAKE_FWD_FULL=1 FAKE_FWD_EXIT=1 "FAKE_FWD_ERR=2026/11/27 03:23:20 socat[24832] E write(1, 0x55d971e70000, 8192): Broken pipe")
+pod "pod forward $box 8080"; CASE_ENV=()
+eq "forward: full disk, a gone caller is still 129" "129|129|caller gone" "$rc|$(cut -f5,7 "$W/cache/calls.log" | tr '\t' '|')"
 
 # List
 setup

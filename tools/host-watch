@@ -11,7 +11,8 @@
 #   tools/host-watch choices <choices.log> <from line>     the checks of the placement log, for the tests
 #
 # A finding is printed once, when it has held for as many samples in a row as its check asks, and once more as
-# "ended" when it is gone. State and logs: HOST_WATCH_DIR (default ~/.local/state/boxd/watch).
+# "ended" when it is gone. State and logs: HOST_WATCH_DIR (default ~/.local/state/boxd/watch). Each host call is ended
+# after HOST_WATCH_CALL_LIMIT seconds (default 60).
 #
 # What is checked ("Memory budget", "Activity, cleanup and reset", "Host choice", "The collector" of the contract):
 #   distribution  the sizes of the running machines fit the group's cap; no more machines than the ceiling; a placement
@@ -26,6 +27,9 @@
 set -u
 D=${HOST_WATCH_DIR:-$HOME/.local/state/boxd/watch}
 STATE=${BOXD_STATE:-$HOME/.local/state/boxd}
+# Seconds one call (`box hosts`, one `pod report`) may take: on 1 December 2026 a `box hosts` that froze at start held
+# the loop for 25 minutes without a sample. Normal: `box hosts` about 3 seconds, `pod report` under one.
+LIMIT=${HOST_WATCH_CALL_LIMIT:-60}
 
 # Raw findings of one report, one per line: <samples needed><TAB><level><TAB><key><TAB><text>.
 check() { # <host> <report file> <now>
@@ -126,9 +130,11 @@ settle() { # <counts file>
 
 # One sample of every registered host. Prints the settled findings.
 sample() {
-  local now host kind state rest f prev boot oom versions="" line awake="" loads="" st pb pp pt pf tx lc stall
+  local now host kind state rest f prev boot oom versions="" line awake="" loads="" st pb pp pt pf tx lc stall rc
   now=$(date +%s); mkdir -p "$D/state"
   {
+    timeout -k 5 "$LIMIT" box hosts > "$D/state/hosts" 2>/dev/null; rc=$?
+    [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] && printf '1\tWARN\twatch:hosts-limit\t`box hosts` did not finish in %s seconds and was ended; only the hosts it listed before were sampled\n' "$LIMIT"
     while IFS=$'\t' read -r host kind state rest; do
       [ -n "$host" ] || continue
       f="$D/state/$host.report"
@@ -137,8 +143,8 @@ sample() {
         awake) ;;
         *) printf '2\tALERT\t%s:down\t%s: is %s\n' "$host" "$host" "$state"; continue ;;
       esac
-      ssh -n -o ConnectTimeout=8 -o BatchMode=yes "boxd-$host" pod report > "$f.new" 2>/dev/null && grep -q '^host' "$f.new" ||
-        { printf '2\tALERT\t%s:down\t%s: answers `pod status` but not `pod report`\n' "$host" "$host"; continue; }
+      timeout -k 5 "$LIMIT" ssh -n -o ConnectTimeout=8 -o BatchMode=yes "boxd-$host" pod report > "$f.new" 2>/dev/null && grep -q '^host' "$f.new" ||
+        { printf '2\tALERT\t%s:down\t%s: answers `pod status` but not `pod report` within %s seconds\n' "$host" "$host" "$LIMIT"; continue; }
       mv "$f.new" "$f"; awake="$awake $host"
       st=$(tr '\t' '\n' <<<"$rest")   # the status line of `box hosts`: the only place that has box_room
       loads="$loads $host:$(sed -n 's/^cpus=//p' <<<"$st"):$(sed -n 's/^load1=//p' <<<"$st"):$(sed -n 's/^box_room=//p' <<<"$st")"
@@ -162,7 +168,7 @@ sample() {
       fi
       echo "$boot ${pf:--} ${tx:--} ${lc:--}" > "$D/state/$host.stall"
       printf '%s\t%s\n' "$host" "$(tr '\t' '\n' <<<"$line" | grep -E '^(vm_used|vm_max|group_mem_used_mb|group_mem_max_mb|group_swap_used_mb|zram_used_mb|zram_peak_mb|mem_avail_mb|swap_used_mb|disk_pct|oom_kills|keepawake|cpus|load1)=' | tr '\n' ' ')stall_ms=$stall tx_timeouts=${tx:--} link_changes=${lc:--} $(grep -c '^box' "$f") boxes, $(grep -c $'^run\t.*state=running' "$f") runs" >> "$D/state/summary.new"
-    done < <(box hosts 2>/dev/null)
+    done < "$D/state/hosts"
     # shellcheck disable=SC2086
     [ "$(printf '%s\n' $versions | sort -u | wc -l)" -gt 1 ] && printf '1\tWARN\tversions\tthe hosts run different versions:%s\n' "$versions"
     # One host over its processors while another has room and sits under half its processors: builds are not spreading

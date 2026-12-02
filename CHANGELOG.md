@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.99
+
+- **`pod forward` ends the channel the moment the box's server closes the connection.** socat waited half a second for the caller to
+  end too, and a request the caller sent on that dead connection meanwhile was lost: an HTTP client that reuses a kept-alive connection
+  through `box serve` lost 29 of 47 model requests on 2 December. The call now reads socat's notices and ends it on the server's end of
+  file (exit 0); an end on the caller's side keeps the half second for the reply. `box forward` and `box serve` write out what they still
+  hold for the local connection before they close it.
+
 ## 0.4.98
 
 - After a move for load (0.4.97), a worktree stays where it went for an hour before load can move it again. On its first night a

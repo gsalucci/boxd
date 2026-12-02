@@ -1137,7 +1137,7 @@ s44() {
   for i in $(seq 1 60); do out=$(podcmd report | awk -F'\t' -v b="box=$box" '$1 == "box" && $2 == b { for (i = 3; i <= NF; i++) if ($i ~ /^busy=/) print $i }'); [ "$out" = busy=yes ] && break; sleep 1; done
   eq "pod report shows the box busy while a channel is open" busy=yes "$out"
   # exactly the relay itself: the processes that wrap it (keep-awake, flock, podman unshare) carry the same words in a longer command line
-  eq "one relay (socat in the box's network namespace) runs on the host" 1 "$(bp "pgrep -xfc 'socat - TCP:127.0.0.1:[8]081' || true" | tail -1)"
+  eq "one relay (socat in the box's network namespace) runs on the host" 1 "$(bp "pgrep -xfc 'socat -d -d - TCP:127.0.0.1:[8]081' || true" | tail -1)"
   has "the call log has a line with the command forward 8081" "forward 8081" "$(podcmd "calls 50" 2>/dev/null)"
   # the client is killed hard: the relay ends by itself and the box is no longer busy (waits on the conditions)
   kill -9 "$fp"; wait "$fp" 2>/dev/null; exec 4>&-
