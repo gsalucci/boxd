@@ -57,12 +57,16 @@ boxd turns that machine into a build host for agents:
   a small virtual machine ([microsandbox](https://github.com/superradcompany/microsandbox)) with its own kernel, for
   work that needs docker, podman or root inside.
 - **The host cannot be overloaded.** All boxes share one memory cap. A new virtual machine is admitted only when
-  the sizes of the running ones leave room; otherwise the call is refused with a clear line, or an idle machine
-  is removed first.
+  the sizes of the running ones leave room; otherwise an idle machine is removed first, or the call is refused with
+  a clear line, or with `--wait` it waits in the host's line and starts as soon as the room is there.
 - **Cleanup is automatic.** An idle box is removed after 30 minutes. The box of a deleted worktree is removed with
   its files. Old folders go by age, then by disk pressure. Every removal is logged with the disk it freed.
-- **Several hosts.** Register more than one build server and `box` picks one with room, and remembers it for
-  that worktree.
+- **Several hosts, used evenly.** Register more than one build server and `box` puts a new worktree on a host with
+  memory for it, and remembers it: a container box on the one with the most spare processors, a virtual machine on
+  the smallest that fits. A container worktree whose host has been overloaded for more than 5 minutes moves to an
+  idle host, at most once an hour; `--host` pins it instead.
+- **Servers too.** `box serve` starts a server in a box (a local model on the host's graphics card, a preview) on the
+  first connection and stops it when nobody has used it for a while. An idle server is not counted as load.
 - **A host that sleeps.** With the optional power module the host suspends after quiet minutes and wakes on the
   next `box` call (wake on network), in about 15 seconds.
 - **Nothing to trust on the host.** The build account can do one thing over ssh: talk to `boxd-pod`. It holds no
@@ -96,10 +100,10 @@ flowchart LR
 ```
 
 `box` syncs the files git counts as part of the worktree to the host, runs the command in the worktree's box and
-streams the output back with the command's exit code; the last line on standard error is `box: exit <code> on <host>`. On the host a dedicated sshd lets the build account run only
-`boxd-pod`, which makes, runs, limits and removes boxes. The protocol between the two is written down in
-[`docs/pod-contract.md`](docs/pod-contract.md) and checked from both sides by the shared cases in
-`contract/cases.json`.
+streams the output back with the command's exit code; the last line on standard error is `box: exit <code> on <host>`.
+On the host a dedicated sshd lets the build account run only `boxd-pod`, which makes, runs, limits and removes boxes.
+The protocol between the two is written down in [`docs/pod-contract.md`](docs/pod-contract.md) and checked from both
+sides by the shared cases in `contract/cases.json`.
 
 | Package | What it is |
 |---|---|
@@ -112,9 +116,10 @@ streams the output back with the command's exit code; the last line on standard 
 Exactly the files git lists for the worktree: tracked files, and untracked files git does not ignore. Run
 `git ls-files -co --exclude-standard` in the worktree to see the precise list before a call. Anything git ignores
 (`node_modules/`, `target/`, a `.env` named in `.gitignore`) stays on your machine. The reverse holds too: an untracked
-`.env` that `.gitignore` does not name is sent, just as `git add .` would take it. `.git` itself is not copied (`--git`
-makes a one-commit repository at the same commit in the box, no history). Build outputs stay in the box on the host
-and come back only when you ask with `--pull <path>`.
+`.env` that `.gitignore` does not name is sent, just as `git add .` would take it. The files of a checked-out git
+submodule are chosen the same way and sent too. `.git` itself is not copied (`--git` makes a one-commit repository at
+the same commit in the box, no history). Build outputs stay in the box on the host and come back only when you ask
+with `--pull <path>`.
 
 ### When things go wrong
 
@@ -134,8 +139,9 @@ and come back only when you ask with `--pull <path>`.
 ## Requirements
 
 - **Build host:** Linux on x86_64 with podman. Packaged for Void Linux (runit) and for Debian 13 and its
-  derivatives (systemd). Virtual machine boxes need `/dev/kvm`. `--gpu` container boxes need the host's NVIDIA driver and nvidia-container-toolkit installed, then `boxd-setup` (it writes the specification of the card). A btrfs work area gives instant resets; any other
-  file system works as a plain folder.
+  derivatives (systemd). Virtual machine boxes need `/dev/kvm`. `--gpu` container boxes need the host's NVIDIA
+  driver and nvidia-container-toolkit installed, then `boxd-setup` (it writes the specification of the card). A btrfs
+  work area gives instant resets; any other file system works as a plain folder.
 - **Agents' machine:** Linux with Node.js 20 or newer, ssh, rsync and git.
 
 ## Install
@@ -171,14 +177,17 @@ boxctl start
 machine boxes when the host can run them. It can be run again at any time. `boxctl` is the one command for the
 service: `start`, `stop`, `status`, `check`, `log`, `reload`.
 
-A host whose disk is shared with the system (a laptop with one disk): the cleanup levels are percents of the whole disk, so the
-defaults (from 70 percent) would let build data grow to hundreds of gigabytes. When the work area shares its disk with `/` and
-`/etc/boxd/boxd.conf` sets no level, `boxd-setup` writes `BOXD_EVICT_AT`, `BOXD_EVICT_TO` and `BOXD_KEEP_DAYS` that fit the disk
-and prints what they mean; change them there. Put the work area on a btrfs subvolume of its own (`boxd-setup` does) so the system's snapshots do not copy build data. The host report shows both (`work_own`, `work_shared`, `evict_at`) and `tools/host-watch` warns.
+A host whose disk is shared with the system (a laptop with one disk): the cleanup levels are percents of the whole
+disk, so the defaults (from 70 percent) would let build data grow to hundreds of gigabytes. When the work area shares
+its disk with `/` and `/etc/boxd/boxd.conf` sets no level, `boxd-setup` writes `BOXD_EVICT_AT`, `BOXD_EVICT_TO` and
+`BOXD_KEEP_DAYS` that fit the disk and prints what they mean; change them there. Put the work area on a btrfs subvolume
+of its own (`boxd-setup` does) so the system's snapshots do not copy build data. The host report shows both
+(`work_own`, `work_shared`, `evict_at`) and `tools/host-watch` warns.
 
 ### 2. The agents' machine
 
-Install `boxd-client` the same way (`sudo xbps-install -S boxd-client`, or `sudo apt install ./boxd-client_*.deb`), then once per build server:
+Install `boxd-client` the same way (`sudo xbps-install -S boxd-client`, or `sudo apt install ./boxd-client_*.deb`),
+then once per build server:
 
 ```sh
 box setup <host> --hostname <address> [--port 2222] [--identity <key file>]
@@ -201,6 +210,8 @@ box --gpu nvidia-smi                                 # a container box with the 
 box --detach make release                            # background run; prints how to read its log
 box log <run> --state                                # still running (how old, how long its log was silent), or ended: exit code, when, how long
 box log <run> --follow                               # wait for the end, exit with the run's code; last line: box: run <run> exit <code> on <host>
+box log <run> --events                               # after it ended: what the host saw meanwhile (memory kills and stalls, a full disk)
+box --wait cargo test                                # no host has room now: wait in line instead of exit 75
 box --pull target/out make                           # copy results back
 box --git cargo test                                 # /job/src is a git repository at this worktree's own commit
 box --commit HEAD cargo test                         # run on what a fresh clone at that commit holds, not on your working folder
