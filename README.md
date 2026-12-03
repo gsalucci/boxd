@@ -152,6 +152,32 @@ More causes, messages, exit codes and fixes: [`docs/troubleshooting.md`](docs/tr
   work area gives instant resets; any other file system works as a plain folder.
 - **Agents' machine:** Linux with Node.js 20 or newer, ssh, rsync and git.
 
+## What boxd stores, sends and removes
+
+**What leaves your machine.** Only to your own build hosts, over ssh: the files git lists for the worktree (see
+[What is synced](#what-is-synced)), the command line, and the environment variables you name with `--env`. boxd makes
+no other connection, apart from the wake packet it broadcasts on your local network for a host that sleeps. Inside a
+box the command reaches the network like any program: images come from the registries the host allows
+(`BOXD_REGISTRIES`, docker.io and ghcr.io by default).
+
+**What stays on your machine.** `box setup` writes one `Host boxd-<host>` entry in `~/.ssh/config` and installs the
+Claude Code skill. `box` keeps `~/.local/state/boxd/`: a record of each box it made (what `box list` reads), the host
+choices it made (`choices.log`) and what its collector removed (`gc.log`). In each worktree's git folder it writes
+`boxd-host` (the worktree's host), `boxd-host-pinned` after a `--host` call, and two timestamps of the move for load.
+
+**What the build host keeps.** The work area (`/var/lib/boxd/work` by default) holds one folder per box under `jobs/`
+(the synced files and what the command made there) and, under `cache/`, the shared package caches, the container
+images, the archives of images built from a worktree's Containerfile and two logs: `calls.log`, one line per call with
+its command line (never the value of an `--env` variable), and `evictions.log`. Outside it: the settings in
+`/etc/boxd`, the toolbox image archives in `/var/lib/boxd/images`, the service logs (`/var/log/boxd`, or the journal on
+Debian), and what `boxd-setup` configures once (the build account, the work area's mount lines, the services).
+
+**What was removed.** Every removal by boxd's retention rules is one line in `cache/evictions.log` on the host: time,
+box and reason. From your machine, `ssh boxd-<host> pod report` lists the removals of the last day as `evicted` lines,
+and the next call of a removed box says so once. On the host, `boxctl log boxd` shows each removal with the space it
+freed. The [dashboard](#the-dashboard) shows them for every host. On your machine, `box gc --dry-run` shows what the
+collector would remove and `~/.local/state/boxd/gc.log` what it did.
+
 ## Install
 
 ### 1. The build host
