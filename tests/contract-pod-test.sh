@@ -50,8 +50,9 @@ case $1 in
         cid=$(cat "$FAKE_STATE/../cid/$n" 2>/dev/null || cat "$FAKE_IMAGES/$(echo "$img" | tr / _)" 2>/dev/null); cid=${cid:-noid}
         l=; case " $u " in *" user "*) l=" boxd.user:1" ;; esac; case " $u " in *" kvm "*) l="$l boxd.kvm:1" ;; esac; case " $u " in *" gpu "*) l="$l boxd.gpu:1" ;; esac
         case "$*" in   # pod report asks for the init process id too (FAKE_CPID: the id of the running container's init process)
+            # FAKE_INSPECT_PID: the init process this inspect gives, when it must differ from the later State.Pid query (FAKE_CPID)
+            *"{{.Image}} "*) echo "$cid $img $st $( [ "$st" = running ] && echo "${FAKE_INSPECT_PID:-${FAKE_CPID:-0}}" || echo 0) map[boxd.box:x$l]" ;;
             *State.Pid*) echo "${FAKE_CPID:-0} map[boxd.box:x$l]" ;;
-            *"{{.Image}} "*) echo "$cid $img $st map[boxd.box:x$l]" ;;
             *) echo "$img $st map[boxd.box:x$l]" ;;
         esac ;;
     run)
@@ -90,6 +91,8 @@ case $1 in
         [ -z "${FAKE_EXEC_LATE:-}" ] || echo "$FAKE_EXEC_LATE"   # written after the block, as a run that prints while it shuts down
         # FAKE_EXEC_CRASH=<n>: the kernel killed a process meanwhile, the out-of-memory kill counter then reads n
         [ -z "${FAKE_EXEC_CRASH:-}" ] || printf 'oom_kill %s\n' "$FAKE_EXEC_CRASH" > "$BOXD_CGROOT/boxd/memory.events"
+        # FAKE_BOX_KILLS=<n>: the killer ended processes in the box's own group (box.scope, see boxkill) meanwhile, its counter then reads n
+        [ -z "${FAKE_BOX_KILLS:-}" ] || printf 'oom_kill %s\n' "$FAKE_BOX_KILLS" > "$BOXD_CGROOT/box.scope/memory.events"
         exit "${FAKE_EXEC_EXIT:-0}" ;;
     unshare)   # the real one enters the account's user namespace, where every file of a box is removable (retention); pod forward runs
         # nsenter ... socat under it: that call is the relay. FAKE_FWD_PROBE=<.running file>: write whether an exclusive lock on it would be refused (a shared one is held)
@@ -1111,6 +1114,35 @@ ctrkill() {   # ctrkill <exit code> <oom kills before> <after>: exit code and st
 eq "container, killed by the out-of-memory killer: exit 137 and the line" "137 boxd: the command in box $box was killed (exit 137): the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)" "$(ctrkill 137 3 4)"
 eq "container, exit 137 without a kill in the cgroup: no line" "137 " "$(ctrkill 137 3 3)"
 eq "container, another exit code while a kill happened: no line" "1 " "$(ctrkill 1 3 4)"
+# The killer ended processes in the box's own group while the command went on (3 Dec 2026: a harness's attempts died five
+# times and nothing said why): one line whatever the exit code, with the count and the box's limit, instead of the line above.
+boxkill() {   # boxkill <new|running> <exit code> <box kills before> <after> [<memory.max>]: exit code and stderr of a call
+    # new: this call makes the box, whose new group starts at 0 (found at the end); running: an earlier call made it, and the
+    # count before comes from the init process the inspect gives. The build group's count rises with the box's, as in a kernel.
+    setup; mkdir -p "$BOXD_CGROOT/boxd" "$BOXD_CGROOT/box.scope" "$T/e/proc/4242"; echo "0::/box.scope" > "$T/e/proc/4242/cgroup"
+    printf 'oom_kill 3\n' > "$BOXD_CGROOT/boxd/memory.events"; echo "${5:-$((6144 * 1048576))}" > "$BOXD_CGROOT/box.scope/memory.max"
+    [ "$1" = new ] || pod "pod run $box -- $B64"
+    printf 'oom_kill %s\n' "$3" > "$BOXD_CGROOT/box.scope/memory.events"; : > "$FAKE_LOG"
+    CASE_ENV=(FAKE_CPID=4242 BOXD_PROC="$T/e/proc" FAKE_EXEC_EXIT="$2" FAKE_BOX_KILLS="$4" FAKE_EXEC_CRASH=$((3 + $4 - $3)))
+    pod "pod run $box -- $B64"; CASE_ENV=()
+    echo "$rc $(grep -v -e "^boxd-pod: new " -e "/cache is kept and shared" -e "/job/src is empty: no sync" "$T/e/err")"
+}
+boxkill_unread() {   # a running box; this call's inspect names a process with no readable group, the later lookup one that has
+    setup; mkdir -p "$BOXD_CGROOT/boxd" "$BOXD_CGROOT/box.scope" "$T/e/proc/4242"; echo "0::/box.scope" > "$T/e/proc/4242/cgroup"
+    printf 'oom_kill 3\n' > "$BOXD_CGROOT/boxd/memory.events"; pod "pod run $box -- $B64"
+    printf 'oom_kill 7\n' > "$BOXD_CGROOT/box.scope/memory.events"
+    CASE_ENV=(FAKE_CPID=4242 FAKE_INSPECT_PID=9999 BOXD_PROC="$T/e/proc" FAKE_EXEC_EXIT=1 FAKE_BOX_KILLS=7 FAKE_EXEC_CRASH=4); pod "pod run $box -- $B64"; CASE_ENV=()
+    echo "$rc $(grep -v -e "^boxd-pod: new " -e "/cache is kept and shared" -e "/job/src is empty: no sync" "$T/e/err")"
+}
+L="(kernel log: dmesg)"; M="; the box's limit is 6144 MB $L"
+eq "container, a running box lost processes to the killer, the command went on: the count since its start and the limit" "1 boxd: the out-of-memory killer ended 5 processes in box $box during this command$M" "$(boxkill running 1 2 7)"
+eq "container, a running box: the count before needed no podman call besides the one inspect" 1 "$(grep -c 'container inspect' "$FAKE_LOG")"
+eq "container, a box this call made, one process, exit 0: the line all the same" "0 boxd: the out-of-memory killer ended 1 process in box $box during this command$M" "$(boxkill new 0 0 1)"
+eq "container, exit 137 and the box's count rose: the box's line only" "137 boxd: the out-of-memory killer ended 1 process in box $box during this command$M" "$(boxkill running 137 2 3)"
+eq "container, a box without a limit: the line names none" "0 boxd: the out-of-memory killer ended 1 process in box $box during this command $L" "$(boxkill new 0 0 1 max)"
+eq "container, the counts did not move: no line" "0 " "$(boxkill running 0 2 2)"
+eq "container, a running box whose group could not be read before the command: no count, no line (not the kills of before)" "1 " "$(boxkill_unread)"
+eq "container, nothing killed in a box this call made: no extra podman call at the end" 0 "$(boxkill new 0 0 0 >/dev/null; grep -c 'State.Pid}} pod-' "$FAKE_LOG")"
 # One line on standard error when a call makes the box, saying which account commands run as; none on a later call; nothing on standard output.
 setup; pod "pod run $box -- $B64"
 eq "a new container box says it runs commands as root" "boxd-pod: new container box $box: commands run as root; an ordinary account needs --user at creation" "$(grep '^boxd-pod: new ' "$T/e/err")"
@@ -1802,6 +1834,9 @@ pod "pod events $box 20261118-100000-0001"
 eq "event record: a real run is complete and its words come from the snapshots" "engine=container complete=yes why=- others=-" "$(tr '\t' '\n' < "$T/e/out" | grep -E '^(complete|why|engine|others)=' | paste -sd' ')"
 eq "event record: a real run has no difference" "group_stall_ms=0 kills=0 kills_by_cap=0 box_kills=0 box_limit_kills=0" "$(tr '\t' '\n' < "$T/e/out" | grep -E '^(group_stall_ms|kills|kills_by_cap|box_kills|box_limit_kills)=' | paste -sd' ')"
 pod "pod drop $box"; eq "event record: removed with the box" no "$([ -e "$W/cache/events/$box" ] && echo yes || echo no)"
+evsetup; printf 'oom 0\noom_kill 0\n' > "$BOXD_CGROOT/box.scope/memory.events"   # the new box's group starts at 0
+export FAKE_BOX_KILLS=1 FAKE_EXEC_CRASH=4; pod "pod run $box --detach 20261203-210000-0001 -- $B64"; evwait 20261203-210000-0001; unset FAKE_BOX_KILLS FAKE_EXEC_CRASH
+eq "a detached run whose box lost a process to the killer: the log says so, then EXIT" "boxd: the out-of-memory killer ended 1 process in box $box during this command (kernel log: dmesg)|EXIT 0" "$(tail -n 2 "$W/jobs/$box/runs/20261203-210000-0001.log" | paste -sd'|')"
 # a stale end record of an earlier run with the same id is gone before the command runs
 evsetup; mkdir -p "$EV"; printf 'time=1\n' > "$EV/20261118-100000-0002.end"; export FAKE_BLOCK_EXEC=1
 pod "pod run $box --detach 20261118-100000-0002 -- $B64"; read -r _ <&3

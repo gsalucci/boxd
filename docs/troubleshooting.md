@@ -12,7 +12,7 @@ and `<box>` stand for the names in your case. `box --help` is the full list of o
 - [Setup and usage errors](#setup-and-usage-errors-exit-2)
 - [The box has no source](#the-box-has-no-source)
 - [Files are missing in the box](#files-are-missing-in-the-box)
-- [A run was killed for memory](#a-run-was-killed-for-memory-exit-137)
+- [A run was killed for memory](#a-run-was-killed-for-memory)
 - [The disk fills](#the-disk-fills)
 - [A detached run seems stuck](#a-detached-run-seems-stuck)
 - [The call ends with exit 129](#the-call-ends-with-exit-129)
@@ -36,7 +36,7 @@ numbers itself):
 | 75 | No host has room for the call (`NO_ROOM`, `client/box.mts:431`). See [No host has room](#no-host-has-room-exit-75). Also `box hosts --pick` when no host has room. |
 | 125 | The server refused the call before the command ran. The line before the end says why, in the form `boxd-pod: <reason>`. With one host (or a placed worktree, or `--host`) this includes `--gpu` where there is no card. |
 | 129 | The caller is gone: the process that started the call ended; the command may have done part of its work. Also the code of `box log <run> --follow` for a run that ended without an exit code. |
-| 137 | The command's own code when something sent it the kill signal. See [A run was killed for memory](#a-run-was-killed-for-memory-exit-137). |
+| 137 | The command's own code when something sent it the kill signal. See [A run was killed for memory](#a-run-was-killed-for-memory). |
 | 255 | Ssh itself failed. With `...; nothing was started` the host gave no answer and nothing ran. Without those words the connection may have been lost after the command started (a host reboot, a network drop): check `box ps`, `box runs` and what the command did before running it again. |
 
 One exception: with `--pull`, when the command ended with 0 but the copy back failed, `box` ends with the code of that
@@ -207,11 +207,12 @@ What to do:
   sync, `box: sync complete; <n> folders deleted here stay on the server because they hold files git ignores: ...` names
   folders that you deleted but whose ignored contents stay.
 
-## A run was killed for memory (exit 137)
+## A run was killed for memory
 
-You see exit 137 and, from the host, one of:
+You see exit 137, or a step of the command that died (any exit code), and, from the host, one of:
 
 ```
+boxd: the out-of-memory killer ended <n> processes in box <box> during this command; the box's limit is <mb> MB (kernel log: dmesg)
 boxd: the command in box <box> was killed (exit 137): the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)
 boxd: the virtual machine of box <box> ended under this run: the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)
 ```

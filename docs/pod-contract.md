@@ -449,7 +449,10 @@ the file keeps its limit, silently. The real fix is a guest kernel not built sma
    `: the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)` when the build cgroup's `oom_kill`
    count rose during the call. A container command that ended with 137 while that count rose:
    `boxd: the command in box <box> was killed (exit 137): the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)`.
-   The exit code stays 137.
+   The exit code stays 137. Since 0.4.101, when the `oom_kill` count of the container box's own cgroup rose during the call,
+   whatever the exit code, this line comes instead:
+   `boxd: the out-of-memory killer ended <n> process(es) in box <box> during this command; the box's limit is <mb> MB (kernel log: dmesg)`
+   (without the limit part when the box has none): a process the command started can die while the command goes on.
    **The guest kernel's kill lines** (detached runs in a machine only, since 0.4.12; foreground calls have no log to hold them and a
    container box shares the host's kernel, whose kills the words above and `oom_kills` of `pod report` already cover). The command runs
    inside the guest under a small `sh -c` wrapper (`msb exec -w /job/src pod-<box> -- sh -c <script> _ <command words>`) that counts the

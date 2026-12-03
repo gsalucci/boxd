@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.100
+VERSION=0.4.101
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -129,10 +129,22 @@ vm_end_note() {
         echo "boxd: the virtual machine of box $2 ended under this run"
     fi
 }
-# ctr_end_note <box> <oom kills before the command> <exit code>: one line when a command in a container box ended with 137
-# (SIGKILL) while the kill counter rose: the kernel's out-of-memory killer took it (the same words as vm_end_note).
+# ctr_end_note <box> <oom kills before the command> <exit code> [<box group or empty> <its kills before>]: when the build
+# group's count rose (a box's group is inside it, so no kill in a box goes unseen there), one line if the box's own count
+# rose too, whatever the exit code (a build's child can die while the command goes on: on 3 Dec 2026 a harness's attempts
+# "died before their summary" five times and nothing said why), with the count and the box's limit; else one line when the
+# command ended with 137 (SIGKILL). An empty group (a box this call made or started) is looked up only then.
 ctr_end_note() {
-    [ "$3" = 137 ] && [ "$(oom_kills)" -gt "$2" ] || return 0
+    local n m g=${4:-}
+    [ "$(oom_kills)" -gt "$2" ] || return 0
+    [ -n "$g" ] || [ -z "${5:-}" ] || g=$(box_group "$1")
+    if [ -n "$g" ] && [[ ${5:-} =~ ^[0-9]+$ ]] && n=$(event_count "$g/memory.events" oom_kill) && [[ $n =~ ^[0-9]+$ ]] && [ "$n" -gt "$5" ]; then
+        n=$((n - $5)); m=$(cat "$g/memory.max" 2>/dev/null)
+        [[ $m =~ ^[0-9]+$ ]] && m="; the box's limit is $((m / 1048576)) MB" || m=
+        echo "boxd: the out-of-memory killer ended $n process$([ "$n" = 1 ] || echo es) in box $1 during this command$m (kernel log: dmesg)"
+        return 0
+    fi
+    [ "$3" = 137 ] || return 0
     echo "boxd: the command in box $1 was killed (exit 137): the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)"
 }
 # "<sandbox> <image> <running|stopped>" per line, tab separated.
@@ -1232,6 +1244,9 @@ stall_counters() {
 
 # event_count <events file> <key>: the number after <key> in a cgroup events file, a dash when the file or the key is not there.
 event_count() { [ -r "$1" ] && awk -v k="$2" '$1 == k && $2 ~ /^[0-9]+$/ { print $2; f = 1 } END { if (!f) print "-" }' "$1" || echo -; }
+# pid_group <pid>: the cgroup folder of that process, empty when not found. box_group <box>: of a container box's init process.
+pid_group() { local c; [[ $1 =~ ^[1-9][0-9]*$ ]] && c=$(sed -n 's/^0:://p' "$PROC/$1/cgroup" 2>/dev/null) && [ -n "$c" ] && echo "$CGROOT$c"; }
+box_group() { local p; p=$(podman container inspect --format '{{.State.Pid}}' "pod-$1" </dev/null 2>/dev/null); pid_group "${p%% *}"; }
 # guest_read <box>: "<kill lines in the guest kernel's log (the engine's kernel has no oom_kill counter in /proc/vmstat, measured 2026-11-19)> <percent of /job in use>" read inside the running machine of the box, in one exec, plain sh
 # (a minimal image has no awk). Dashes when the machine is not running (a plain exec would start it again), the exec fails or takes over 10 s.
 # Not a call: no stamp, no call log line, no lock. The exec is the engine's own, as pod end's, with no input.
@@ -1243,11 +1258,10 @@ set -- $(df -P /job | tail -n 1); d=${5%\%}; echo "${v:--} ${d:--}"' </dev/null 
 # events_snapshot <box> <vm|container>: what `pod events` differences, one key=value line each, a dash when unreadable (docs/pod-contract.md).
 # All counters only grow, so the end minus the start is what happened in between. A machine has no group of its own: every box word is a dash.
 events_snapshot() {
-    local some full ntx nlc bl pid c g="" bs=- bf=- bk=- bc=- boot gk=- jd=- ms=- mm=- sz
+    local some full ntx nlc g="" bs=- bf=- bk=- bc=- boot gk=- jd=- ms=- mm=- sz
     read -r some full ntx nlc < <(stall_counters)
     if [ "$2" != vm ]; then
-        bl=$(podman container inspect --format '{{.State.Pid}} {{.Config.Labels}}' "pod-$1" </dev/null 2>/dev/null); pid=${bl%% *}
-        [[ $pid =~ ^[1-9][0-9]*$ ]] && c=$(sed -n 's/^0:://p' "$PROC/$pid/cgroup" 2>/dev/null) && [ -n "$c" ] && g=$CGROOT$c
+        g=$(box_group "$1")
         jd=$(df --output=pcent "$WORK/jobs/$1" 2>/dev/null | tail -n 1 | tr -dc 0-9); jd=${jd:--}
         [ -z "$g" ] || { read -r bs bf < <(pressure_ms "$g"); bk=$(event_count "$g/memory.events" oom_kill); bc=$(event_count "$g/memory.events.local" oom); }
     fi
@@ -1419,7 +1433,7 @@ pod_run() {
     local box=${1:-} image="" imgfile="" vm="" container="" queued="" user="" cuser="" kvm="" ckvm="" gpu="" cgpu="" ulabels="" recreate="" snapshot="" run="" alive="" idle="" b64="" tty="" name J out rc
     local -a envs=()
     local size="" have="" lim="" asked="" pk pick chosen="" used_mb=0 cap_mb=0 max="" box_fit_mb box_why
-    local kengine="" kuser="" kkvm="" kgpu="" kimage="" gmine="" gother="" k v2 newid="" changed="" rebuilt="" full engine=container cid="" sc="" pc="" vc="" cimg="" cst="" vimg="" vst="" other mine cur st create="" start="" again="" n
+    local kengine="" kuser="" kkvm="" kgpu="" kimage="" gmine="" gother="" k v2 newid="" changed="" rebuilt="" full engine=container cid="" sc="" pc="" vc="" cimg="" cst="" cpid="" vimg="" vst="" other mine cur st create="" start="" again="" n
     shift
     CALL_T0=${EPOCHREALTIME//[!0-9]/} CALL_BOX=$box CALL_ENGINE=container
     [[ $box =~ $BOX_RE ]] || die "bad box name"
@@ -1528,10 +1542,11 @@ pod_run() {
     fi
 
     # The box may exist on either engine; the engine is part of the box, like its image.
-    # "<image> <state> map[<label>:<value> ...]": the labels tell whether the box was made with --user.
-    if out=$(podman container inspect --format '{{.Image}} {{.Config.Image}} {{.State.Status}} {{.Config.Labels}}' "$name" 2>/dev/null); then
+    # "<image id> <image> <state> <init pid> map[<label>:<value> ...]": the labels tell whether the box was made with --user;
+    # the init process (0 when stopped) finds the box's own cgroup for the end note.
+    if out=$(podman container inspect --format '{{.Image}} {{.Config.Image}} {{.State.Status}} {{.State.Pid}} {{.Config.Labels}}' "$name" 2>/dev/null); then
         cid=${out%% *} out=${out#* }
-        pc=1 cimg=${out%% *} cst=${out#* } ulabels=${cst#* } cst=${cst%% *}
+        pc=1 cimg=${out%% *} out=${out#* }; cst=${out%% *} out=${out#* }; cpid=${out%% *} ulabels=${out#* }
         [[ $ulabels == *boxd.user:1* ]] && cuser=1
         [[ $ulabels == *boxd.kvm:1* ]] && ckvm=1
         [[ $ulabels == *boxd.gpu:1* ]] && cgpu=1
@@ -1834,6 +1849,12 @@ pod_run() {
     local -a mk=(); [ -z "$run" ] || mk=(-e "BOXD_CALL=run-$run")
     if [ -n "$vm" ]; then eng=(msb exec --stream "${vu[@]}" "${ev[@]}" "${mk[@]}" -w /job/src "$name" --); else eng=(podman exec "${eu[@]}" "${ev[@]}" "${mk[@]}" -w /job/src "$name"); fi
 
+    # The box's own cgroup and its kill count, for the end note (ctr_end_note). A box that was running: from the init process
+    # the inspect above gave, no further engine call. A box this call made or started has a new group whose count starts at 0;
+    # ctr_end_note finds it when there was a kill.
+    local bg= bk0=
+    # A running box whose group cannot be read gets no count (no line): 0 would count the kills from before the command.
+    if [ -z "$vm" ]; then if [ -n "$start" ]; then bk0=0; else bg=$(pid_group "$cpid") && bk0=$(event_count "$bg/memory.events" oom_kill); fi; fi
     # Said here, not at the build: a refusal further on stays the only boxd-pod line of its call.
     [ -z "$changed" ] || [ -z "$imgfile" ] || echo "boxd-pod: built the box's image from $imgfile ($bt s)" >&2
     if [ -n "$run" ]; then
@@ -1851,7 +1872,7 @@ pod_run() {
         # The wrapper's own words are fixed (with this script's functions for the note of a machine that ended); the client's
         # words travel as arguments only. The shared lock on .running tells reap this box is busy.
         # The event record (pod events) goes to $WORK/cache/events, which no mount of the box shows: the box folder is mounted whole.
-        CGROOT=$CGROOT PROC=$PROC ROUTE=$ROUTE NETDIR=$NETDIR WORK=$WORK VM_LIMITS=$VM_LIMITS setsid bash -c "$(declare -f vm_alive oom_kills vm_end_note ctr_end_note stall_counters pressure_ms event_count guest_read lim_mb size_lim events_snapshot events_write)"'
+        BG=$bg BK0=$bk0 CGROOT=$CGROOT PROC=$PROC ROUTE=$ROUTE NETDIR=$NETDIR WORK=$WORK VM_LIMITS=$VM_LIMITS setsid bash -c "$(declare -f vm_alive oom_kills vm_end_note ctr_end_note pid_group box_group stall_counters pressure_ms event_count guest_read lim_mb size_lim events_snapshot events_write)"'
             j=$1; log=$2; CGROUP=$3; sb=$4; bx=$5; ev=$6; shift 6
             echo $$ > "${log%.log}.pid"
             k0=$(oom_kills)
@@ -1860,7 +1881,7 @@ pod_run() {
             boxd-keepawake flock -s "$j/.running" "$@" >>"$log" 2>&1
             rc=$?
             events_write "$ev.end" "$bx" "$eg"
-            if [ -n "$sb" ]; then vm_end_note "$sb" "$bx" "$k0"; else ctr_end_note "$bx" "$k0" "$rc"; fi >>"$log"
+            if [ -n "$sb" ]; then vm_end_note "$sb" "$bx" "$k0"; else ctr_end_note "$bx" "$k0" "$rc" "$BG" "$BK0"; fi >>"$log"
             touch "$j/.last-used"
             rm -f "${log%.log}.pid" "${log%.log}.alive" "${log%.log}.idle"
             echo "EXIT $rc" >>"$log"' _ "$J" "$J/runs/$run.log" "$CGROUP" "${vm:+$name}" "$box" "$WORK/cache/events/$box/$run" "${eng[@]}" "${argv[@]}" \
@@ -1932,7 +1953,7 @@ pod_run() {
             exit 129
         fi
     fi
-    if [ -n "$vm" ]; then vm_end_note "$name" "$box" "$k0"; else ctr_end_note "$box" "$k0" "$rc"; fi >&2
+    if [ -n "$vm" ]; then vm_end_note "$name" "$box" "$k0"; else ctr_end_note "$box" "$k0" "$rc" "$bg" "$bk0"; fi >&2
     touch "$J/.last-used"
     logcall "$rc"
     exit "$rc"

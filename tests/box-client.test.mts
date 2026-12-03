@@ -1259,18 +1259,25 @@ if (e.TEST_REPARENTED) { const t = setInterval(() => { if (process.ppid !== firs
 process.on("exit", (c) => fs.writeFileSync(e.TEST_EXITED, String(c)));
 `);
 const starter = path.join(root, "starter.mjs");
+// The starter also ends when the client ends first: it opens the started fifo itself, which ends its own read (a read of a
+// fifo with no writer holds the process even through process.exit). A client that fails before it starts (no git worktree,
+// 4 Dec 2026) then fails the test instead of leaving the test file waiting for hours.
 writeFileSync(starter, `import { spawn } from "node:child_process";
-import { openSync, readFileSync } from "node:fs";
+import { closeSync, constants, openSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 const [tool, pre, errFile, started, ...args] = process.argv.slice(2);
-spawn(process.execPath, ["--require", pre, tool, ...args], { stdio: ["ignore", "ignore", openSync(errFile, "w")] });
-readFileSync(started);
+const c = spawn(process.execPath, ["--require", pre, tool, ...args], { stdio: ["ignore", "ignore", openSync(errFile, "w")] });
+c.on("exit", () => { try { closeSync(openSync(started, constants.O_WRONLY | constants.O_NONBLOCK)); } catch { /* read already over */ } });
+await readFile(started);
 process.exit(0);
 `);
-// Lets the fake ssh finish (it waits for a writer on the hold fifo); with no reader waiting this does nothing.
+// Ends a wait on a fifo (the fake ssh waiting on hold, or a read of this test); with no reader waiting this does nothing.
 function release(hold: string) {
   try { closeSync(openSync(hold, constants.O_WRONLY | constants.O_NONBLOCK)); } catch { /* the fake already ended */ }
 }
-async function startStarter(extra: Record<string, string>, watchReparent: boolean) {
+// free() ends every wait of the test on its fifos and the fake ssh's hold; it runs at the end and also when the test times
+// out, as a timed-out test never reaches its finally and its fifo reads would keep the test file from ending.
+async function startStarter(tc: { signal: AbortSignal }, extra: Record<string, string>, watchReparent: boolean) {
   const { readFile } = await import("node:fs/promises");
   const { spawn } = await import("node:child_process");
   const dir = mkdtempSync(path.join(root, "orphan-"));
@@ -1278,31 +1285,41 @@ async function startStarter(extra: Record<string, string>, watchReparent: boolea
   for (const n of ["hold", "started", "exited", "reparented"]) execFileSync("mkfifo", [p(n)]);
   const exited = readFile(p("exited"), "utf8");
   const reparented = watchReparent ? readFile(p("reparented"), "utf8") : undefined;
-  const st = spawn(process.execPath, [starter, TOOL, preload, p("err"), p("started"), "--no-sync", "sleep", "1"], { stdio: "ignore",
+  const st = spawn(process.execPath, [starter, TOOL, preload, p("err"), p("started"), "--no-sync", "sleep", "1"], { cwd: repo, stdio: "ignore",
     env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: home, BOXD_HOST: "test", BOXD_GC: "0", CALLS: log, FAKE_BLOCK_DIR: dir, TEST_EXITED: p("exited"),
       ...(watchReparent ? { TEST_REPARENTED: p("reparented") } : {}), BOXD_ORPHAN_CHECK_MS: "1", ...extra } });
+  const free = () => {
+    for (const n of ["hold", "exited", "reparented"]) release(p(n));
+    try { closeSync(openSync(p("hold"), constants.O_RDONLY | constants.O_NONBLOCK)); } catch { /* a write of the test on hold was not waiting */ }
+  };
+  tc.signal.addEventListener("abort", free);
   await once(st, "exit");
-  return { exited, reparented, p, err: () => readFileSync(p("err"), "utf8") };
+  return { exited, reparented, p, free, err: () => readFileSync(p("err"), "utf8") };
 }
 
-test("a foreground call ends when the process that started it is gone: the message, exit 129, ssh told to end", { timeout: 30_000 }, async () => {
-  const t = await startStarter({}, false);
+test("a foreground call ends when the process that started it is gone: the message, exit 129, ssh told to end", { timeout: 30_000 }, async (tc) => {
+  const t = await startStarter(tc, {}, false);
   try {
     assert.equal(await t.exited, "129");
     assert.equal(t.err(), "box: the process that started this call is gone; ending the call (use --detach for work that must outlive its starter)\n");
     assert.equal(readFileSync(t.p("term"), "utf8"), "term\n"); // the fake ssh got its termination before the client ended
-  } finally { release(t.p("hold")); } // a failing run must not leave the fake ssh waiting
+  } finally { t.free(); } // a failing run must leave no fifo read or fake ssh waiting
 });
 
-test("BOXD_KEEP_ORPHAN=1 keeps the call going when its starter is gone", { timeout: 30_000 }, async () => {
-  const t = await startStarter({ BOXD_KEEP_ORPHAN: "1" }, true);
+test("BOXD_KEEP_ORPHAN=1 keeps the call going when its starter is gone", { timeout: 30_000 }, async (tc) => {
+  const t = await startStarter(tc, { BOXD_KEEP_ORPHAN: "1" }, true);
   try {
-    await t.reparented; // the client's own parent is gone for good; its interval has had every chance to fire
-    writeFileSync(t.p("hold"), "go\n"); // the fake ssh finishes by itself
+    // the client's own parent is gone for good; its interval has had every chance to fire. A client that ended first, or a
+    // test that timed out (free() ended the reads), must not go on to wait on hold, where nothing would ever read.
+    const first = await Promise.race([t.reparented!.then(() => "reparented"), t.exited.then((c) => `ended with ${c}: ${t.err()}`)]);
+    assert.equal(first, "reparented");
+    assert.equal(tc.signal.aborted, false);
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(t.p("hold"), "go\n"); // the fake ssh finishes by itself; it waits for the fake's read without blocking the file
     assert.equal(await t.exited, "0");
     assert.equal(t.err(), "box: exit 0 on test\n");
     assert.equal(existsSync(t.p("term")), false);
-  } finally { release(t.p("hold")); }
+  } finally { t.free(); }
 });
 
 // ---- box stop --run: `pod end` ends one detached run ------------------------------------------------------------------------

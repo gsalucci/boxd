@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.101
+
+- **A container box says when the out-of-memory killer took processes in it.** Before, only a command that itself ended
+  with exit 137 got a line; a process it started (a test worker, a compiler) could be killed while the command went on,
+  and the run showed only that step failing. Now any call or detached run during which the kill count of the box's own
+  cgroup rose ends with `boxd: the out-of-memory killer ended <n> processes in box <box> during this command; the box's
+  limit is <mb> MB (kernel log: dmesg)`, whatever the exit code. Seen on 3 Dec 2026: five killed attempts of a harness at
+  a 6144 MB box limit, with nothing said.
+- CI: the tests pass in a Gitea job container too (ended processes are collected with `tini -s`; the contract test sees
+  a call queued on a lock through `/proc/<pid>/wchan`, as `/proc/locks` is empty in a container), the release workflow
+  runs only on GitHub, and the test job takes about 3 minutes instead of 4.
+
 ## 0.4.100
 
 - The build sshd now refuses every kind of forwarding (`DisableForwarding yes`); before, a listed key, a read-only one too,
