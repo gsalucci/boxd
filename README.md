@@ -107,6 +107,30 @@ streams the output back with the command's exit code; the last line on standard 
 | `boxd-power` | optional: the host sleeps when idle and wakes on the next call |
 | `boxd-client` | the agents' machine: `box`, `box-wake`, and a skill that teaches Claude Code to use them |
 
+### What is synced
+
+Exactly the files git lists for the worktree: tracked files, and untracked files git does not ignore. Run
+`git ls-files -co --exclude-standard` in the worktree to see the precise list before a call. Anything git ignores
+(`node_modules/`, `target/`, a `.env` named in `.gitignore`) stays on your machine. The reverse holds too: an untracked
+`.env` that `.gitignore` does not name is sent, just as `git add .` would take it. `.git` itself is not copied (`--git`
+makes a one-commit repository at the same commit in the box, no history). Build outputs stay in the box on the host
+and come back only when you ask with `--pull <path>`.
+
+### When things go wrong
+
+- **The host does not sleep under work.** The sleep module waits until no ssh connection is open on the build port
+  (a foreground call is one) and nobody holds the keep-awake lock (every detached run and every `box forward` channel
+  holds it).
+- **The caller goes away.** When a foreground call is interrupted, or the process that started it ends (an agent that
+  was killed), the command in the box is ended too and the call exits 129: nothing keeps running unattended.
+- **The kernel kills something for memory.** The call returns the command's exit code. For a detached run,
+  `box log <run> --events` lists what the host recorded while it ran: memory kills, memory stalls, a full disk,
+  network card stalls, other busy boxes.
+- **No host has room.** The call exits 75 with the reason; `--wait` joins the host's waiting line instead, which
+  serves calls in the order they first asked and tells each its place and what holds the room.
+- **The server in a box closes a connection.** Since 0.4.99 `box forward` and `box serve` pass the close on at once
+  (before, half a second later), so a client does not send its next request into a connection that is already gone.
+
 ## Requirements
 
 - **Build host:** Linux on x86_64 with podman. Packaged for Void Linux (runit) and for Debian 13 and its
