@@ -12,9 +12,12 @@ permissions:
   contents: read
 
 jobs:
+  # Only on GitHub: the release is made there, and the private copy on Gitea, which `tools/release` pushes the tag to,
+  # has no GitHub release, no signing key and no artifact service. Every other job needs source or test, so all skip.
   # The tag's files as one archive, the same bytes for every job, and the version the tag names.
   source:
     runs-on: ubuntu-latest
+    if: github.server_url == 'https://github.com'
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -34,6 +37,7 @@ jobs:
           if-no-files-found: error
 
   test:
+    if: github.server_url == 'https://github.com'
     uses: ./.github/workflows/test.yml
 
   void:

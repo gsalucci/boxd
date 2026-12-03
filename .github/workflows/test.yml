@@ -21,7 +21,22 @@ jobs:
         with:
           node-version: 24
       # jq, git and rsync are what the tests call and a runner may lack (read from the tests, then proven in a bare Ubuntu);
-      # one contract test case wants a locale with a comma decimal separator, so Italian is generated.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq jq git rsync locales && sudo locale-gen it_IT.UTF-8
-      - run: node --test tests/*.test.mts
-      - run: sh tools/test-shell
+      # one contract test case wants a locale with a comma decimal separator, so Italian is generated. tini: see below.
+      # Only what is missing is installed, so a runner that has it all skips the package index download.
+      - name: Tools the tests need
+        run: |
+          need=
+          for p in jq git rsync tini; do command -v "$p" >/dev/null || need="$need $p"; done
+          gen=; locale -a | grep -qix 'it_IT.utf8' || { gen=1; command -v locale-gen >/dev/null || need="$need locales"; }
+          [ -z "$need" ] || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $need; }
+          [ -z "$gen" ] || sudo locale-gen it_IT.UTF-8
+      # Both suites at once (about one minute and three and a half). The shell tests run under `tini -s`, which collects
+      # ended processes as init does on a host: a Gitea runner's job container has `sleep` as process 1, which never does,
+      # so an ended process stays a zombie that `kill -0` still finds and the tests read as running (3 Dec 2026).
+      - name: Tests
+        run: |
+          node --test tests/*.test.mts > node-tests.log 2>&1 & n=$!
+          s=0; tini -s -- sh tools/test-shell || s=$?
+          t=0; wait "$n" || t=$?
+          cat node-tests.log
+          [ "$s" = 0 ] && [ "$t" = 0 ]

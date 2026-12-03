@@ -65,8 +65,11 @@ file named by `BOXD_TSC`, else `~/.local/share/pnpm/bin/tsc-rs`, else `tsc-rs` o
 are skipped with a reason (so they are skipped on the workflow's runner). `tests/dashboard-fixture-server.mts` opens the
 dashboard against recorded answers, see below.
 
-GitHub Actions runs `node --test tests/*.test.mts` and `tools/test-shell` on every push and pull request
-(`.github/workflows/test.yml`). The runner installs `jq`, `git`, `rsync` and an Italian locale, which the tests use.
+GitHub Actions runs `node --test tests/*.test.mts` and `tools/test-shell` side by side on every push and pull request
+(`.github/workflows/test.yml`). The runner installs what it lacks of `jq`, `git`, `rsync`, `tini` and an Italian locale.
+The shell tests run under `tini -s`: a job container whose process 1 never collects ended processes (a Gitea runner
+starts it with `sleep`) leaves zombies that `kill -0` still finds, and tests waiting for a process to end fail. Run them
+the same way in such a container. The release workflow runs only on GitHub.
 
 ## The dashboard
 

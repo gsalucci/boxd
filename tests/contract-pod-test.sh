@@ -9,6 +9,18 @@ POD=${BOXD_POD_UNDER_TEST:-$HERE/server/boxd-pod}   # tests/deb-package-test.sh 
 CASES="$HERE/contract/cases.json"
 fails=0
 eq() { if [ "$2" = "$3" ]; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s: expected [%s] got [%s]\n' "$1" "$2" "$3"; fails=$((fails + 1)); fi; }
+# waits_on <pid> <file>: the process or one of its children is queued on a lock (sleeps in the kernel's flock wait) with
+# <file> open. Read from /proc/<pid>/wchan, not /proc/locks: a Docker container, as a Gitea job runs in, lists no lock
+# there, and the loops below spun until something else ended them (3 Dec 2026). -ef compares device and inode, no fork.
+waits_on() {
+    local c w f kids=
+    read -r kids </proc/"$1"/task/"$1"/children 2>/dev/null
+    for c in "$1" $kids; do
+        w=; read -r w </proc/"$c"/wchan 2>/dev/null; [ "$w" = locks_lock_inode_wait ] || continue
+        for f in /proc/"$c"/fd/*; do [ "$f" -ef "$2" ] && return 0; done
+    done
+    return 1
+}
 
 T=$(mktemp -d)
 # Every process a case starts carries BOXD_TEST_RUN=$T. The cleanup of a killed call is still scanning (sleep 1 in a loop)
@@ -677,9 +689,8 @@ SSH_ORIGINAL_COMMAND="pod run $box -- $B64" bash "$POD" </dev/null >"$T/e/o1" 2>
 p1=$!; read -r ev <&3; eq "first run is inside container creation" run-blocked "$ev"
 SSH_ORIGINAL_COMMAND="pod run $box -- $B64" bash "$POD" </dev/null >"$T/e/o2" 2>&1 &
 p2=$!
-ino=$(stat -c %i "$W/jobs/$box/.lock")
-# the second run is either queued on the lock (listed as a waiter), or it ignored the lock (overlap, or done)
-until grep -q -- "->.*:$ino " /proc/locks || [ -e "$FAKE_OVERLAP" ] || ! kill -0 "$p2" 2>/dev/null; do :; done
+# the second run is either queued on the lock (waits_on), or it ignored the lock (overlap, or done)
+until waits_on "$p2" "$W/jobs/$box/.lock" || [ -e "$FAKE_OVERLAP" ] || ! kill -0 "$p2" 2>/dev/null; do :; done
 eq "second run waits for the lock, it does not touch podman" no "$([ -e "$FAKE_OVERLAP" ] && echo yes || echo no)"
 echo go > "$FAKE_REL"
 wait "$p1"; r1=$?; wait "$p2"; r2=$?
@@ -853,13 +864,14 @@ pod "pod run $box --vm --size medium -- $B64"; eq "a refused change away from xl
 setup; mkdir -p "$BOXD_CGROOT/boxd"; printf 'anon %s\n' $((30000 * 1048576)) > "$BOXD_CGROOT/boxd/memory.stat"; echo $((28672 * 1048576)) > "$BOXD_CGROOT/boxd/memory.max"
 pod "pod run $box --vm --size small -- $B64"; eq "a refused creation records no size" "75 no" "$rc $([ -e "$W/jobs/$box/.vm-size" ] && echo yes || echo no)"
 # memory.max "max": the cap is MemTotal of /proc/meminfo. Machine independent: an idle group admits the small size
-# (a host under 2 GB is not a build server), a petabyte of use is refused and names MemTotal as the cap.
+# (a host under 2 GB is not a build server), a petabyte of use is refused for a small one too (a large one, 8 GB, would
+# be "never fits" on a smaller host, a test runner for example) and names MemTotal as the cap.
 setup; mkdir -p "$BOXD_CGROOT/boxd"; echo max > "$BOXD_CGROOT/boxd/memory.max"; printf 'anon 0\nshmem 0\n' > "$BOXD_CGROOT/boxd/memory.stat"
 pod "pod run $box --vm --size small -- $B64"; eq "cap max: an idle group admits a small machine" 0 "$rc"
 mt=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
 printf 'anon 1125899906842624\nshmem 0\n' > "$BOXD_CGROOT/boxd/memory.stat"
-pod "pod run b2 --vm -- $B64"
-eq "cap max: the cap is MemTotal in megabytes" "75 boxd-pod: no room for another virtual machine (1073741824 MB in use + 8192 MB asked > $mt MB cap); wait for one to end or stop one" "$rc $(cat "$T/e/err")"
+pod "pod run b2 --vm --size small -- $B64"
+eq "cap max: the cap is MemTotal in megabytes" "75 boxd-pod: no room for another virtual machine (1073741824 MB in use + 2048 MB asked > $mt MB cap); wait for one to end or stop one" "$rc $(cat "$T/e/err")"
 # BOXD_CGROUP names the cgroup folder itself (systemd hosts: the boxd-sshd unit's cgroup); it wins over BOXD_CGROOT/boxd
 setup; mkdir -p "$T/e/unit-cg" "$BOXD_CGROOT/boxd"; printf 'anon %s\n' $((30000 * 1048576)) > "$BOXD_CGROOT/boxd/memory.stat"; echo $((28672 * 1048576)) > "$BOXD_CGROOT/boxd/memory.max"
 printf 'anon 0\nshmem 0\n' > "$T/e/unit-cg/memory.stat"; echo $((28672 * 1048576)) > "$T/e/unit-cg/memory.max"
@@ -1184,8 +1196,7 @@ SSH_ORIGINAL_COMMAND="pod run b1 --vm -- $B64" bash "$POD" </dev/null >"$T/e/o1"
 p1=$!; read -r ev <&3; eq "first vm call is inside creation" create-blocked "$ev"
 SSH_ORIGINAL_COMMAND="pod run b2 --vm -- $B64" bash "$POD" </dev/null >"$T/e/o2" 2>&1 &
 p2=$!
-ino=$(stat -c %i "$W/cache/vm-room.lock")
-until grep -q -- "->.*:$ino " /proc/locks || ! kill -0 "$p2" 2>/dev/null; do :; done
+until waits_on "$p2" "$W/cache/vm-room.lock" || ! kill -0 "$p2" 2>/dev/null; do :; done
 eq "second vm call waits on the room lock, only the first has created" 1 "$(grep -c '^create' "$FAKE_MSB_LOG")"
 echo go > "$FAKE_REL"
 wait "$p1"; r1=$?; wait "$p2"; r2=$?
@@ -1619,14 +1630,13 @@ SSH_ORIGINAL_COMMAND="rsync --server -logDtpre.iLsfxCIvu --delete . jobs/$box/sr
 p1=$!; read -r ev <&3; eq "sync: the first sync is at work" rsync-blocked "$ev"
 SSH_ORIGINAL_COMMAND="rsync --server -logDtpre.iLsfxCIvu --delete . jobs/$box/src/" bash "$POD" </dev/null >/dev/null 2>&1 &
 p2=$!
-ino=$(stat -c %i "$W/jobs/$box/.sync" 2>/dev/null || echo none)
-# the second sync is either queued on the box's sync lock (listed as a waiter), or it ignored it (overlap, or done)
-until grep -q -- "->.*:$ino " /proc/locks || [ -e "$FAKE_OVERLAP" ] || ! kill -0 "$p2" 2>/dev/null; do :; done
+# the second sync is either queued on the box's sync lock (waits_on), or it ignored it (overlap, or done)
+until waits_on "$p2" "$W/jobs/$box/.sync" || [ -e "$FAKE_OVERLAP" ] || ! kill -0 "$p2" 2>/dev/null; do :; done
 eq "sync: a second sync into the box waits for the first" no "$([ -e "$FAKE_OVERLAP" ] && echo yes || echo no)"
 unset FAKE_RSYNC_TURNS
 SSH_ORIGINAL_COMMAND="rsync --server --sender -logDtpre.iLsfxCIvu . jobs/$box/src/out" bash "$POD" </dev/null >/dev/null 2>&1 &
 p3=$!
-until ! kill -0 "$p3" 2>/dev/null || [ "$(grep -c -- "->.*:$ino " /proc/locks)" -gt 1 ]; do :; done
+until ! kill -0 "$p3" 2>/dev/null || waits_on "$p3" "$W/jobs/$box/.sync"; do :; done
 eq "pull: a pull does not wait for a sync" ended "$(kill -0 "$p3" 2>/dev/null && echo waiting || echo ended)"
 echo go > "$FAKE_REL"
 wait "$p1"; r1=$?; wait "$p2"; r2=$?; wait "$p3"; r3=$?
