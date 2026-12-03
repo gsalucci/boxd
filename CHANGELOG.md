@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.100
+
+- The build sshd now refuses every kind of forwarding (`DisableForwarding yes`); before, a listed key, a read-only one too,
+  could forward a Unix socket of the build account.
+  **After the upgrade, on every host:** `/etc/boxd/sshd_config` is kept when it was edited (`boxd-setup --view-key` may
+  have edited it). Check that it has the line `DisableForwarding yes`, add it if not, then run `boxctl reload`.
+- **The documentation was checked against the code and refreshed.** A new `docs/troubleshooting.md` goes by symptom, with
+  every exit code of `box`; the skill is organized by task and lists the exit codes; `docs/settings.md` explains every
+  setting of `boxd.conf` (`BOXD_IDLE_IGNORE`, `BOXD_VM_TMP_DISK` and `BOXD_VM_IDLE_MIN` were missing on one side); the
+  contract, the packaging documents, the dashboard install and `docs/development.md` (all 24 test files) match the code;
+  the designs say what was built differently. A new test, `tests/docs-check.sh` (run by `tools/test-shell`), fails when
+  settings, links, test files, documented options or the lists the documents repeat from the code drift.
+- `BOXD_USER`, like `BOXD_WORK`, is chosen before the first `boxd-setup`: `boxd-setup` never handed the old account's
+  files to a new one, though its header said to run it again after a change. The header and the documents now say so.
+- `box --help` says how a machine made again is sized (from its recorded memory peak, large at most).
+
 ## 0.4.99
 
 - **`pod forward` ends the channel the moment the box's server closes the connection.** socat waited half a second for the caller to

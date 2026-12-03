@@ -1,6 +1,27 @@
 # boxd: choosing a build host among several (design draft, 2026-11-13)
 
-Status: built (branch `load-management`, see "Built" at the end for where it differs from this draft). Draft text below kept as decided. Grounded in boxd 0.1.3 (`client/box.mts`, `client/box-wake.mts`,
+## Status
+
+3 December 2026, release 0.4.99: **built, with changes**. The core of the draft exists as decided: the host registry from the ssh
+entries, the order file `hosts.order`, `pod status`, the probe that never wakes a host, the placement file in the git folder,
+the choice on a worktree's first call, the retry after a lost race, `box hosts`, and the choice log. The rest of this file
+is design history: the first draft, then "Built" (13 November), then the decisions of 17 November. Where the code has moved
+on since, a note starting "As built (0.4.x):" says what it does now. The main changes since the draft:
+
+- the choice among awake hosts is no longer "order first" or "most free memory": a container call prefers spare processors
+  (0.4.83, 0.4.84), a machine the smallest cap that fits, a host with load above its processors comes last;
+- a worktree now also leaves a host that has been overloaded for minutes (0.4.97, 0.4.98), and `--host` pins a worktree
+  against that move (0.4.97);
+- "no host has room" is exit 75, and `--wait` puts the call in a waiting line instead of refusing it (the queue idea,
+  which the draft left undesigned);
+- `pod status` has many more words than the draft's line, and idle model servers are not counted as load (0.4.85).
+
+Never built: the awake-first policy, distance weights,
+a status cache, the usage monitor anomaly, the cleanup of the old host after a move. Current behavior is documented in
+`docs/pod-contract.md` ("Host choice", "Memory budget", "The waiting line"), `docs/settings.md`, `box --help` (the `--host`
+and `--wait` entries) and the README.
+
+Draft note, 13 November 2026: built on branch `load-management`; see "Built" at the end for where it differs from this draft. Draft text below kept as decided. Grounded in boxd 0.1.3 (`client/box.mts`, `client/box-wake.mts`,
 `server/boxd-pod`, `power/boxd-idle`, `docs/pod-contract.md`, `contract/cases.json`). Points not checked on a real
 machine are marked UNVERIFIED.
 
@@ -82,7 +103,13 @@ Where each field comes from:
 | `engines` | `vm` only when `have_msb` |
 | `boxes` | rows of `box_rows` |
 | `disk_pct` | `df` of the work area, as `boxd-idle` already does |
-| `mem_free_mb` | the cgroup's `memory.max` minus `anon` plus `shmem` from `memory.stat` (changed after 0.3.0: the first rule, `memory.current` minus `inactive_file`, counted active file cache as used) |
+| `mem_free_mb` | the cgroup's `memory.max` minus `anon` plus `shmem` from `memory.stat`, and since 0.4.8 plus `memory.swap.current` (changed after 0.3.0: the first rule, `memory.current` minus `inactive_file`, counted active file cache as used) |
+
+As built (0.4.x): the line is printed by `pod_status` in `server/boxd-pod:928-946` and has many more words than this draft's list
+(`vm_fit_mb`, `vm_why`, `box_room`, `box_fit_mb`, `box_reserve_mb`, `group_mem_max_mb`, `waiting`, `gpus`, `busy`, `keep_days`, and
+others); the contract lists them in order. The client reads them in `parseStatus` and `choose` (`client/box.mts:496-528`). The
+`busy` word counts the boxes a call or a run holds right now and leaves out a box with a live `--idle-exit` run (a model
+server started with `box serve`), so such a server does not make its host look loaded (`busy_count`, `server/boxd-pod:477`, 0.4.85).
 
 On `mem_free_mb`: `memory.current` includes the file cache. The usage monitor showed 23 GB "used" on an idle the tower.
 So file cache that can be reclaimed must not count as used. UNVERIFIED: whether `inactive_file` is the right
@@ -119,10 +146,20 @@ user are on that host. Moving them costs a full sync and cold caches.
   2. `$BOXD_HOST`: use it, but do not record it. It is a session override, as today.
   3. The placement file, if its host is still registered.
   4. Otherwise choose (section 4) and record the choice.
+- As built (0.4.x): precedence is the function `source` (`client/box.mts:450`, used at 804). `--host` still records the placement
+  and now also pins it: it writes `boxd-host-pinned` in the git folder (`client/box.mts:1851`), and a pinned worktree is
+  never moved for load (0.4.97). A worktree whose host is full still moves to a host with room: that move, of 17
+  November, does not read the pin (`autoMove`, `client/box.mts:1801`). A call with `BOXD_STAY=1` is never moved either (`client/box.mts:1852`). Since 0.4.95 a call
+  with `--host` that moves the worktree says so on standard error (`client/box.mts:1855`).
 - **`--recreate`** never moves a box. It recreates it on its placed host.
 - **Moving a box:** `box --host other -- ...` syncs the worktree there (the sync is always complete) and records
   `other`. The old box on the first host is removed by that host's time-to-live reap (`BOXD_TTL`, 30 minutes) and its
   files by the next reset.
+  - As built (0.4.x): `--host` is no longer the only move. A worktree also moves by itself in two cases: its host has no room
+    for the call (17 November, below), and its host has been overloaded for minutes while another host with room is idle
+    (`loadMove`, `client/box.mts:1828`: load over 1 minute and over 5 minutes above the processors, the other host asleep or
+    under a quarter of its processors, asked at most once in 5 minutes, then a one hour hold, never while a run or machine of
+    the box is on the old host). `box list` marks the box left behind as `moved` (0.4.93).
   - Files the box made that are not in the worktree stay behind. That is the same rule as the sync today.
   - Detached run logs stay on the old host. The log read command must name the old host:
     `box --host old --no-sync cat /job/runs/<id>.log`. The client prints that line.
@@ -145,8 +182,22 @@ Smallest policy that fits the owner's machines, and the one proposed for v1: **h
 3. The first host with room is chosen. (Changed in 0.4.8: the host with room that has the most `mem_free_mb`, ties in order,
    asleep counts as the most free; the first-in-order rule filled the tower until its kernel killed a machine on 2026-11-15
    while laptop stayed idle. `choices.log` names such a choice `spread`.)
+
+   As built (0.4.x): the order inside the hosts with room is `room.sort` in `choose` (`client/box.mts:521`), and has three steps
+   now. First, a sleeping host comes after awake ones only for `--gpu`; a busy host (load above its processors,
+   0.4.76) comes after every calm one. Then, for a machine, the smallest cap for boxes wins (`fit`, 17 November). For a
+   container, the host with more spare processors wins (`cpus` minus the larger of `load1` and half the `busy` word times
+   `cpus`, in steps of 2, so a small difference decides nothing: 0.4.83 and 0.4.84), and only then the most free memory;
+   ties keep the order. The reasons in `choices.log` are `order`, `spread`, `calm` (spare processors), `overflow`, `fit`,
+   plus `retry`, `moved` and `load` (the overload move) (`client/box.mts:465`, `1847`). `box hosts --pick` (0.4.77) prints the
+   host a first call would pick now, and places nothing. With `--gpu` only a host that reports a card counts (0.4.79).
 4. No host has room: exit 125 with one line per host and its reason (`tower: 3 of 3 machines`, `laptop:
    unreachable`). **Never queue silently.**
+   As built (0.4.x): the exit code is 75, not 125 (`NO_ROOM`, `client/box.mts:431`; `noroom` in `server/boxd-pod:90`). A call
+   with `--wait` does not end: it prints the waiting line (its place and what holds the room) and asks again, then prints
+   `box: room on <host> after waiting <time>; starting` (`client/box.mts:1771`, `1865-1874`, `1883`; the server's side is `pod queue`,
+   `server/boxd-pod:2036`, with live tickets from `queue_live`, `594`). That is the queue idea of owner decision 3, built
+   without silence: every waiting call says it is waiting.
 
 The rejected alternative is "awake first": prefer an awake host with room over waking a sleeping one higher in the
 order. It saves the 5 s wake, but it puts builds on the owner's laptop while the build server sleeps. That decision
@@ -307,11 +358,12 @@ Where the code follows the owner decisions above rather than the draft's wording
 - **No choosing with fewer than two registered hosts**: no probe, no placement file, no log line; today's behaviour exactly.
 - **`box hosts`** is the shrunk version: name, `sleeps` or `always on`, state, and the status line as printed.
 - **Fields.** All the draft's fields are printed, plus `vm_room` and `images` (archives of local images in the images folder;
-  per-box builds are not listed). The choice uses `engines`, `vm_room`, `images`; `vm_used`, `vm_max`, `cpus`, `load1`,
-  `boxes`, `disk_pct` and `mem_free_mb` are for `box hosts` and error text. `mem_free_mb` still carries the UNVERIFIED
-  `inactive_file` correction.
-- **Not built (cut or deferred):** awake-first policy, automatic move of a placed worktree, container overflow on load or memory,
-  distance weights, a status cache, the queue idea of decision 3, the usage monitor anomaly, cleanup of the old host's box after
+  per-box builds are not listed). On 13 November the choice used `engines`, `vm_room`, `images`; the other words
+  (`mem_free_mb` among them, then with the `inactive_file` correction) were only for `box hosts` and error text. Both
+  changed later: `mem_free_mb` is, since 2026-11-14, the cap minus `anon` plus `shmem` (section 2) and, since 0.4.8, minus the
+  swapped memory (`memory.swap.current`) too, and the choice orders hosts by it since 0.4.8, together with other words (section 4 and the sections of 17 November).
+- **Not built on 13 November (cut or deferred; the automatic move and the memory admission of containers came on 17 November, see below):** awake-first policy, automatic move of a placed worktree, container overflow on load or memory,
+  distance weights, a status cache, the queue idea of decision 3 (built later as `--wait`, see the note at section 4), the usage monitor anomaly, cleanup of the old host's box after
   a move. On a terminal (`ssh -t`) stderr is merged into stdout, so the lost-race retry and the move hint do not run there.
 - **Tests.** `contract/cases.json`: `pod` cases for `pod status`, new lists `choose` and `source`. `tests/box-client.test.mts`:
   scenarios 1 to 9 of this draft against a fake ssh playing several hosts, with status lines captured from the real `boxd-pod`.
@@ -354,6 +406,10 @@ moves, as `--host` would. The two guards keep it from losing anything: a machine
 host (any state), or any run of it listed there (an ended run's log and results may not be fetched yet), stops the move, and so does an
 old host that cannot be asked, and a call that named a host (`--host`, `BOXD_HOST`) is never redirected. The old caches stay until that
 host's time limit, as after `--host`. With `--wait` moving is tried first each round, so a waiting call leaves as soon as it can.
+
+As built (0.4.x): the "never moved" rule of 13 November was relaxed twice, the second time for load, not memory: see the note
+in section 3 about `loadMove` (`client/box.mts:1828`, 0.4.97 and 0.4.98). `--host` pins a worktree against the move for load only;
+the move for room still applies to a pinned worktree.
 
 **Compatibility.** A new client against an older server sees no new words and behaves as before. An older client against a new server
 keeps working: for a container call the server may now answer 75 with `boxd-pod: no room for another busy box ...`; the older client

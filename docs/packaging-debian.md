@@ -1,9 +1,15 @@
 # Packaging boxd for Debian and Debian-based distributions
 
-Paths and the package split follow the Debian table of `docs/designs/layout.md`. Control files and maintainer scripts are in
-`debpkgs/`, the units in `server/systemd/`, the tools in `tools/`, the check in `tests/deb-package-test.sh`. The first target is
-Debian 13 "trixie" and its derivative LMDE 7; the packages are architecture independent except
-`microsandbox-bin`.
+Who reads this: someone who builds the Debian packages from source ("Build"), the maintainer who publishes a release
+("Publish"), or the owner who installs and sets up a Debian build host ("Install on a Debian host" and "First setup of a
+build host"). The sections from "The work area without btrfs" on explain decisions and keep dated test results; read them
+only when you change the packaging. The Void packages are in `docs/packaging.md`, which also describes the release
+workflow of GitHub Actions that builds these packages too.
+
+Paths and the package split follow the Debian table of `docs/designs/layout.md`. Control files and maintainer scripts are
+in `debpkgs/`, the units in `server/systemd/`, the tools in `tools/`, the checks in `tests/deb-package-test.sh` and
+`tests/deb-systemd-test.sh`. The first target is Debian 13 "trixie" and its derivative LMDE 7 (Linux Mint Debian
+Edition); the packages are architecture independent except `microsandbox-bin`.
 
 ## Packages
 
@@ -11,7 +17,7 @@ Debian 13 "trixie" and its derivative LMDE 7; the packages are architecture inde
 |---|---|---|
 | `boxd` | all | documents only (readme, this file, the layout); suggests the other two |
 | `boxd-server` | all | build host: programs, settings, the units `boxd.service` and `boxd-sshd.service`, the toolbox image sources |
-| `boxd-client` | all | the `box` command and the Claude skill |
+| `boxd-client` | all | the `box` command and the Claude skill; depends on `nodejs (>= 20)`, `rsync`, `openssh-client`, `git`, suggests `podman` or `docker.io` |
 | `microsandbox-bin` | amd64 | the pinned official release (`/usr/lib/microsandbox/<version>/`, link `/usr/bin/msb`); same version and checksums as `srcpkgs/microsandbox-bin/template`, which `tools/build-deb` reads |
 
 `boxd-power` (the module that sleeps the host when idle) is **not packaged**: `homeserver` never sleeps, and the module needs a unit
@@ -21,7 +27,7 @@ for `boxd-idle` that nobody has tested yet. `BOXD_POWER=on` on a systemd host is
 Dependencies of `boxd-server`: `podman (>= 5.0)`, `openssh-server`, `rsync`, `git`, `uidmap`, `catatonit`, `procps`, `systemd`, `socat` (the relay of `pod forward`).
 They are what `boxd-pod`, `boxd-setup`, `work-setup` and `boxd-reset` really call beyond Essential packages (`useradd`, `usermod`,
 `runuser`, `findmnt`, `blkid`, `flock`, `base64`, `awk`, `pgrep` come from Essential packages, `util-linux` and `procps`).
-`uidmap` gives rootless podman its subordinate id mapping, `catatonit` is the init that `podman run --init` starts. Recommended:
+`uidmap` gives rootless podman its subordinate user and group identifier mapping, `catatonit` is the init that `podman run --init` starts. Recommended:
 `btrfs-progs` (only used when the work area is btrfs), `microsandbox-bin` (virtual machine boxes), `passt` (rootless container
 networking of podman 5). Suggested: `zram-tools`. `jq` is only used by the tests, so it is no dependency.
 
@@ -42,12 +48,28 @@ box --image docker.io/library/debian:trixie-slim -- sh -c 'apt-get update && apt
 box --pull deb-out --image docker.io/library/debian:trixie-slim -- bash tests/deb-package-test.sh   # builds, checks, copies deb-out back
 ```
 
-No root: files are staged in a temporary folder and `dpkg-deb --root-owner-group` records root ownership. `debhelper` was not
-chosen: the packages are shell and node files copied to fixed paths, the file list already lives in `layout.md`, and a
-container with `debhelper` and `dpkg-dev` would need the layout repeated as `debian/*.install` files. Environment: `BOXD_DEB_OUT`,
-`BOXD_DEB_REVISION` (default 1), `BOXD_SOURCE_ARCHIVE`, `BOXD_MSB_TARBALL` and `BOXD_MSB_LICENSE` (local copies; the checksums of
-the template are checked either way), `SOURCE_DATE_EPOCH`. The same inputs give byte-identical files. The version of `boxd` is
-`<template version>-<revision>`, of `microsandbox-bin` `<release version>-<revision>`.
+`tools/build-deb` needs `dpkg-deb`, `tar`, `gzip`, `awk`, `sed`, `find` and `sha256sum`, and `curl` when it builds
+`microsandbox-bin` (it downloads the pinned release and checks both checksums of the template). It reads the file list from
+the Debian table of `docs/designs/layout.md`. No root: files are staged in a temporary folder and
+`dpkg-deb --root-owner-group` records root ownership. `debhelper` was not chosen: the packages are shell and node files
+copied to fixed paths, the file list already lives in `layout.md`, and a container with `debhelper` and `dpkg-dev` would
+need the layout repeated as `debian/*.install` files.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `BOXD_DEB_OUT` | where the `.deb` files go | `deb-out` in the checkout |
+| `BOXD_DEB_REVISION` | Debian revision | `1` |
+| `BOXD_SOURCE_ARCHIVE` | `tar.gz` of a tag (top folder `boxd-<version>/`) to build from instead of the checkout; the version comes from its template | not set |
+| `BOXD_MSB_TARBALL`, `BOXD_MSB_LICENSE` | local copies of the pinned microsandbox files; the checksums of the template are checked either way | downloaded |
+| `SOURCE_DATE_EPOCH` | time stamped into the files | the last commit time, else now |
+
+The same inputs give byte-identical files. The version of `boxd` is `<template version>-<revision>`, of `microsandbox-bin`
+`<release version>-<revision>`.
+
+`tools/ci-build-deb <source archive> <output folder>` is the build step of the `deb` job of the release workflow: in a
+`debian:13` container, as root, it builds from the archive of the tag with the tag's own `tools/build-deb`, then checks that
+the three boxd packages exist at `<version>-1` and that `boxd-pod` in the server package is the file of the tag. See its
+header for the container command.
 
 `boxd.conf` is the only file that differs from its repository source: `tools/build-deb` enables its `BOXD_CGROUP` line (see below).
 
@@ -57,15 +79,24 @@ the template are checked either way), `SOURCE_DATE_EPOCH`. The same inputs give 
 GITEA_TOKEN=<token with package write> tools/publish-deb            # every file of ./deb-out
 ```
 
-The registry address is set with the environment variables `GITEA_URL` and `GITEA_OWNER`, which `tools/publish-deb` and `tools/release-deb` require (there is no default). Uploads to `https://gitea.example.com/api/packages/OWNER/debian/pool/trixie/main/upload` (`GITEA_URL`, `GITEA_OWNER`,
-`BOXD_DEB_DIST`, `BOXD_DEB_COMPONENT` change it), deletes and re-uploads a file the registry already has (answer 409), and reads
-the index back anonymously. The registry builds and signs `Release` and `Packages` itself. The packages stay public, like the Void
-ones. The distribution name `trixie` is just a name in the registry; it is not checked against the host.
+The registry address is set with the environment variables `GITEA_URL` and `GITEA_OWNER`, which `tools/publish-deb` and
+`tools/release-deb` require (there is no default). `tools/publish-deb [file.deb ...]` uploads to
+`https://gitea.example.com/api/packages/OWNER/debian/pool/trixie/main/upload` (`BOXD_DEB_DIST`, default `trixie`, and
+`BOXD_DEB_COMPONENT`, default `main`, change the last parts; `BOXD_DEB_OUT` names the folder read when no file is given),
+deletes and re-uploads a file the registry already has (answer 409), sends a request again when the connection cut it
+(three sends at most), and reads the index of each file's architecture back anonymously. The registry builds and signs
+`Release` and `Packages` itself. The packages stay public, like the Void ones. The distribution name `trixie` is just a
+name in the registry; it is not checked against the host.
 
-For a released version, `tools/release-deb <version>` does the whole round in one command: it builds the three packages from the
-tag `v<version>` in a `debian:13` container, checks that `boxd-pod` in the server package is the file of the tag, publishes with
-`tools/publish-deb` (the token comes from `GITEA_TOKEN` or `~/.secrets`), and installs from the registry in a fresh container to
-compare the checksums. `--no-publish` stops after the build; `BOXD_DEB_ENGINE=podman` changes the container engine. `BOXD_DEB_KEEP=<folder>` copies the built `.deb` files there (made if missing) once the build succeeded, with or without `--no-publish`; `tools/release-github` uploads them to the GitHub release (see `docs/packaging.md`).
+For a released version, `tools/release-deb <version>` does the whole round in one command, from a checkout that has the
+tag `v<version>`: it builds all four packages from the tag in a `debian:13` container, checks that the three boxd
+packages are at `<version>-1` and that `boxd-pod` in the server package is the file of the tag, publishes the three boxd
+packages with `tools/publish-deb` (the token comes from `GITEA_TOKEN` or `~/.secrets`), and installs `boxd-server` from the
+registry in a fresh container to compare the checksums and the version. `microsandbox-bin` is not published by this
+tool; publish it once per pin with `tools/publish-deb deb-out/microsandbox-bin_*.deb`. `--no-publish` stops after the
+build; `BOXD_DEB_ENGINE=podman` changes the container engine (default `docker`). `BOXD_DEB_KEEP=<folder>` copies the built
+`.deb` files there (made if missing) once the build succeeded, with or without `--no-publish`; `tools/release-github`
+uploads them to the GitHub release (see `docs/packaging.md`).
 
 ## Install on a Debian host
 
@@ -77,7 +108,9 @@ sudo apt install boxd-server          # boxd-client on the agents' machine
 ```
 
 Compare the key's fingerprint with the owner's copy before trusting it. Without the registry, `sudo apt install ./boxd-server_*.deb
-./microsandbox-bin_*.deb` works the same (apt resolves the dependencies from the local files).
+./microsandbox-bin_*.deb` works the same (apt resolves the dependencies from the local files). The files of a GitHub
+release work this way too: download the `.deb` files and `SHA256SUMS` from the release, run `sha256sum -c --ignore-missing SHA256SUMS`, then
+install them (the proof job of the release workflow does it for `boxd-client`).
 
 ## First setup of a build host
 
@@ -98,9 +131,21 @@ boxctl status
 containers only, said plainly), tunes `zram-tools` when it is installed, runs `systemctl daemon-reload` and
 `systemctl enable boxd.service`, reloads `ssh`. It does **not** start boxd: on a host where the default port is taken a start before
 the setting is right would fail in a loop. `boxctl start` starts it. Virtual machine boxes need the account in group `kvm` and take
-effect for new sessions only.
+effect for new sessions only. Under the same condition it gives the account an access rule on `/dev/kvm` for container
+boxes started with `--kvm` (`setfacl`, kept by the udev rule `/etc/udev/rules.d/70-boxd-kvm.rules`; it installs `acl` when
+missing), and when an NVIDIA driver and `nvidia-container-toolkit` are there it writes the specification that `--gpu`
+container boxes use (it installs neither). Further keys: `boxd-setup --add-key <file> [--from <addresses>]` allows another
+client machine to run boxes, `--remove-key <file>` takes such a key out again, `--view-key <file>` allows a key that may only
+read (the dashboard's, see `dashboard/stack/INSTALL.md`). All of it can run again safely; run it again after changing
+`BOXD_TRUSTED_NET` or `BOXD_POWER` (`BOXD_USER` and `BOXD_WORK` are chosen before the first run: see
+[Settings](settings.md)).
 
 `boxctl log` reads the journal (`journalctl -u boxd-sshd.service`); `boxctl log boxd -f` follows boxd.
+
+Removing: `apt remove boxd-server` stops `boxd.service` (which removes every box; their files stay) and drops the `enable`
+link. `apt purge boxd-server` also removes what `boxd-setup` linked or wrote outside the package: the podman drop-ins, the
+`20-boxd.conf` of the main sshd, the lingering setting of the account and `/etc/profile.d/boxd-env.sh`. The build account,
+its work area, its allowed keys and the `fstab` lines hold data and stay; removing them is the owner's decision.
 
 ## The work area without btrfs
 
@@ -241,8 +286,9 @@ pasta. The image's `/usr/sbin/policy-rc.d` (container images refuse every servic
 
 ## Results of the last run in a Debian 13 container
 
-`box --image docker.io/library/debian:trixie-slim -- bash tests/deb-package-test.sh` on 2026-11-13: 171 checks ok, none failed, last line
-`ALL OK`. Debian 13 container, podman 5.4.2, nodejs 20.19.2, systemd 257.
+A dated record: the version numbers (0.2.0) are those of that run, not of the current release. `box --image
+docker.io/library/debian:trixie-slim -- bash tests/deb-package-test.sh` on 2026-11-13: 171 checks ok, none failed, last line `ALL OK`.
+Debian 13 container, podman 5.4.2, nodejs 20.19.2, systemd 257.
 
 - Build: four packages (`boxd_0.2.0-1_all`, `boxd-server_0.2.0-1_all`, `boxd-client_0.2.0-1_all`, `microsandbox-bin_0.7.15-1_amd64`);
   a second build and a build from a tag archive are byte identical.

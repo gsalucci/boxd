@@ -21,10 +21,14 @@ every call, with its caches kept.
 
 <p align="center"><img src="docs/assets/demo.svg" alt="A terminal recording: box hosts lists two build servers, box sh test.sh runs in the worktree's own box and ends with exit 0, and the second run reuses the box" width="800"></p>
 
-**Install.** Set up a build host first (steps 1 and 2 of the install section), then on your own machine:
+**Install.** Set up a build host first (step 1 of the install section), then on your own machine:
 
 ```sh
-sudo xbps-install -S boxd-client        # Void; Debian: sudo apt install ./boxd-client_*.deb
+# Void (Debian: download the package from the releases page, then sudo apt install ./boxd-client_*.deb)
+# The first sync runs on its own: it asks you to accept the signing key (fingerprint under Install).
+echo 'repository=https://github.com/gsalucci/boxd/releases/latest/download' | sudo tee /etc/xbps.d/boxd.conf
+sudo xbps-install -S
+sudo xbps-install boxd-client
 box setup <host> --hostname <address>   # once per build server
 box hosts                               # the server is listed
 box npm test                            # first call, inside any git worktree
@@ -40,8 +44,9 @@ box --pull target/release make     # build there, copy the result back
 box --detach make release          # a run that outlives the agent that started it
 ```
 
-Ten agents in ten worktrees get ten boxes. They do not see each other's files, they cannot take the host down
-together, and nothing they leave behind stays on the host for long.
+Ten agents in ten worktrees get ten boxes. They do not see each other's files (only the package caches are shared,
+and every box can write them), they cannot take the host down together, and nothing they leave behind stays on the host
+for long.
 
 ## Why
 
@@ -60,11 +65,12 @@ boxd turns that machine into a build host for agents:
   the sizes of the running ones leave room; otherwise an idle machine is removed first, or the call is refused with
   a clear line, or with `--wait` it waits in the host's line and starts as soon as the room is there.
 - **Cleanup is automatic.** An idle box is removed after 30 minutes. The box of a deleted worktree is removed with
-  its files. Old folders go by age, then by disk pressure. Every removal is logged with the disk it freed.
+  its files. Old folders go by age, then by disk pressure. Each of these removals of a box folder is logged
+  with its time, box and reason. A reset removes every box folder and logs no line for them.
 - **Several hosts, used evenly.** Register more than one build server and `box` puts a new worktree on a host with
   memory for it, and remembers it: a container box on the one with the most spare processors, a virtual machine on
   the smallest that fits. A container worktree whose host has been overloaded for more than 5 minutes moves to an
-  idle host, at most once an hour; `--host` pins it instead.
+  idle host, at most once an hour; `--host` pins it against that move.
 - **Servers too.** `box serve` starts a server in a box (a local model on the host's graphics card, a preview) on the
   first connection and stops it when nobody has used it for a while. An idle server is not counted as load.
 - **A host that sleeps.** With the optional power module the host suspends after quiet minutes and wakes on the
@@ -136,6 +142,8 @@ with `--pull <path>`.
 - **The server in a box closes a connection.** Since 0.4.99 `box forward` and `box serve` pass the close on at once
   (before, half a second later), so a client does not send its next request into a connection that is already gone.
 
+More causes, messages, exit codes and fixes: [`docs/troubleshooting.md`](docs/troubleshooting.md).
+
 ## Requirements
 
 - **Build host:** Linux on x86_64 with podman. Packaged for Void Linux (runit) and for Debian 13 and its
@@ -155,7 +163,8 @@ fingerprint is `18:b7:39:2f:ce:fb:df:54:31:9a:e3:ab:e9:fb:d4:7b`:
 
 ```sh
 echo 'repository=https://github.com/gsalucci/boxd/releases/latest/download' | sudo tee /etc/xbps.d/boxd.conf
-sudo xbps-install -S boxd-server
+sudo xbps-install -S             # on its own: shows the key to accept
+sudo xbps-install boxd-server
 ```
 
 On Debian, download the `.deb` files of the release and install them:
@@ -171,6 +180,7 @@ sudo apt install ./boxd-server_*.deb ./microsandbox-bin_*.deb
 ```sh
 boxd-setup --key /path/to/agent.pub     # the public key the agents' machine logs in with
 boxctl start
+boxd-setup --images                     # optional, long, needs network: builds the toolbox image (localhost/toolbox)
 ```
 
 `boxd-setup` makes the build account, the work area, the podman settings and the services, and turns on virtual
@@ -186,15 +196,16 @@ of its own (`boxd-setup` does) so the system's snapshots do not copy build data.
 
 ### 2. The agents' machine
 
-Install `boxd-client` the same way (`sudo xbps-install -S boxd-client`, or `sudo apt install ./boxd-client_*.deb`),
-then once per build server:
+Install `boxd-client` the same way (on Void the repository line, `sudo xbps-install -S` on its own, then `sudo
+xbps-install boxd-client`; on Debian `sudo apt install ./boxd-client_*.deb`), then once per build server:
 
 ```sh
 box setup <host> --hostname <address> [--port 2222] [--identity <key file>]
 ```
 
 This writes the ssh entry, remembers the host as the default and installs the Claude Code skill. For a host
-that sleeps, add `--wake <hardware address> --broadcast <address>`.
+that sleeps, add `--wake <hardware address> --broadcast <address>`. Running it again replaces the host's entry, so
+give every option you still want.
 
 ### 3. Use it
 
@@ -202,7 +213,7 @@ Inside any git worktree:
 
 ```sh
 box npm test                                         # this worktree's own container box
-box --vm --image localhost/toolbox docker run --rm hello-world
+box --vm --image localhost/toolbox -- docker run --rm hello-world   # after boxd-setup --images on the host
 box --image-file ci/Containerfile make test          # the box's image built from a file in the worktree
 box --vm --size small -- nproc                       # 2 processors and 2 GB; medium, large and xlarge (8 processors, 12 GB) exist
 box --vm --env API_TOKEN ./deploy-check              # hand over one secret from your environment
@@ -245,6 +256,7 @@ no dependency, no outside request.
 
 | Document | What it holds |
 |---|---|
+| [`docs/troubleshooting.md`](docs/troubleshooting.md) | what you see when a call or a host misbehaves, why, and what to do; every exit code of `box` |
 | [`docs/settings.md`](docs/settings.md) | every setting of `/etc/boxd/boxd.conf` with its default |
 | [`docs/pod-contract.md`](docs/pod-contract.md) | the call protocol between `box` and `boxd-pod`, and every rule of admission and cleanup |
 | [`docs/packaging.md`](docs/packaging.md), [`docs/packaging-debian.md`](docs/packaging-debian.md) | building, signing and publishing the packages |

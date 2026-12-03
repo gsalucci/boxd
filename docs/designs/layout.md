@@ -3,6 +3,15 @@
 The code (server/, client/, power/) and the Void templates (srcpkgs/) both follow this table. Change it here first,
 then both sides. Names: product `boxd`, client command `box`. Anything machine specific is a setting, never code.
 
+## Status
+
+3 December 2026, release 0.4.99: built as written. The tables below are still the file list that `tools/build-deb` and
+`tests/deb-package-test.sh` read, so they are kept exact. Two things moved on after this design: the settings list in
+"Settings" below is not complete any more (the full list, with defaults and meanings, is `docs/settings.md`; the file
+`server/boxd.conf` shows every setting), and the dashboard (`dashboard/`) ships as a docker stack
+(`dashboard/stack/INSTALL.md`), not as a package, so it has no table here. Current behavior is documented in
+`docs/pod-contract.md`, `docs/settings.md`, `box --help` and the README.
+
 ## boxd-server (the build host)
 
 | Installed path | Source in the repository | What |
@@ -46,16 +55,21 @@ directory, so this stays a per-user command.
 
 BOXD_USER (build account, default boxd; the tower keeps "build"), BOXD_WORK (default /var/lib/boxd/work; the tower
 keeps /work), BOXD_WORK_FS (auto, btrfs or dir: how the work area is kept clean), BOXD_CGROUP (the build cgroup folder, default
-/sys/fs/cgroup/boxd; the Debian package names the cgroup of boxd-sshd.service), BOXD_PORT (2222), BOXD_TRUSTED_NET (address range exempt from ssh penalties, default empty),
-BOXD_LIMITS, BOXD_VM_LIMITS, BOXD_VM_MAX, BOXD_VM_ENGINE_DISK, BOXD_VM_TMP_DISK, BOXD_VM_NET_ALLOW, BOXD_TTL, BOXD_IMAGE, BOXD_MEM_MAX (cgroup memory.max,
-default 85 % of memory), BOXD_SWAP_MAX, BOXD_POWER (off|on), BOXD_IDLE_CHECKS, BOXD_IDLE_LOAD_MAX, BOXD_RESET_AT,
-BOXD_WIRED, BOXD_WIFI, BOXD_IDLE_IGNORE (addresses whose build-port connections are not work; power module only). Keys that may only read are a
-file, /etc/boxd/view_keys (written by `boxd-setup --view-key`), not a setting. The values of a given host are kept by whatever installs boxd there, which
-writes this file.
+/sys/fs/cgroup/boxd; the Debian package names the cgroup of boxd-sshd.service), BOXD_PORT (2222), BOXD_TRUSTED_NET
+(address range exempt from ssh penalties, default empty), BOXD_LIMITS, BOXD_VM_LIMITS, BOXD_VM_MAX,
+BOXD_VM_ENGINE_DISK, BOXD_VM_TMP_DISK, BOXD_VM_NET_ALLOW, BOXD_TTL, BOXD_IMAGE, BOXD_MEM_MAX (cgroup memory.max,
+default 85 % of memory less the whole swap the boxes may put on zram, since 0.4.78), BOXD_SWAP_MAX, BOXD_POWER
+(off|on), BOXD_IDLE_CHECKS, BOXD_IDLE_LOAD_MAX, BOXD_RESET_AT, BOXD_WIRED, BOXD_WIFI, BOXD_IDLE_IGNORE (addresses
+whose build-port connections are not work; power module only). As built (0.4.x): later releases added
+`BOXD_REGISTRIES`, `BOXD_VM_COMMIT`, `BOXD_BOX_RESERVE`, `BOXD_QUEUE_LIVE`, `BOXD_VM_JOB_DISK`, `BOXD_VM_CACHE_DISK`,
+`BOXD_MAVEN_MIRROR`, `BOXD_KEEP_DAYS`, `BOXD_EVICT_AT` and `BOXD_EVICT_TO`; `docs/settings.md` explains each. Keys
+that may only read are a file, /etc/boxd/view_keys (written by `boxd-setup --view-key`), not a setting. The values of
+a given host are kept by whatever installs boxd there, which writes this file.
 
 ## Packages
 
-boxd-server depends on podman, catatonit, rsync, git, util-linux, btrfs-progs, zramen (optional swap), openssh; it
+boxd-server depends on bash, podman, catatonit, rsync, git, util-linux, btrfs-progs, zramen (optional swap), openssh and
+socat (the relay of `pod forward`); it
 does NOT depend on microsandbox-bin: boxd-setup installs microsandbox-bin when /dev/kvm and processor
 virtualization exist (owner decision: virtual machines optional, installed by default where supported).
 boxd-power depends on boxd-server, ethtool, iw. boxd-client depends on nodejs, rsync, openssh.

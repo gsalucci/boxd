@@ -10,9 +10,11 @@ Open an issue with the bug report form. A report is usable when it has:
 
 - the exact `box` or `pod` command you ran;
 - the exact refusal or error line, copied, not described;
+- what you expected;
 - the output of `box --version`;
-- the output of `box hosts`, with the machine names replaced;
-- the distribution of the build server (Void Linux, Debian 13 or other) and the engine of the box.
+- the distribution of the build server (Void Linux, Debian 13 or other) and the engine of the box (container or virtual
+  machine);
+- for a problem with picking or waking a host, the output of `box hosts` as well.
 
 Never paste a secret. Replace machine names and addresses you do not want public.
 
@@ -23,9 +25,10 @@ vulnerability" (see `SECURITY.md`).
 
 The sources are TypeScript, compiled with `tsc-rs`: a Rust port of the TypeScript compiler with the same command line
 as `tsc`, so the official `tsc` works too. The compiled `.mjs` files (`client/box.mjs`, `client/box-wake.mjs`,
-`dashboard/fleet.mjs`, `dashboard/boxd-dashboard.mjs` and the page modules in `dashboard/web/`) are committed. When you
-change a `.mts` file, compile and commit its `.mjs` in the same change. A test checks that they are fresh when it can
-find the compiler (`BOXD_TSC`, or `tsc-rs` on the path); without a compiler it is skipped.
+`dashboard/fleet.mjs` and `dashboard/boxd-dashboard.mjs`) are committed. When you change a `.mts` file, compile and commit
+its `.mjs` in the same change. A test checks that they are fresh when it can find the compiler (the file `BOXD_TSC` names,
+else `~/.local/share/pnpm/bin/tsc-rs`, else `tsc-rs` on the path); without a compiler it is skipped. The page in
+`dashboard/web/` is plain JavaScript and has no build step.
 
 ```sh
 pnpm install                  # once: the Node type definitions
@@ -50,5 +53,5 @@ The shell tests need `jq`, `git` and `rsync`. The last two commands run on every
 
 ## Pull requests
 
-Keep one concern in each pull request. The pull request form asks what changes, how you tested it, and whether the
-changelog needs an entry.
+Keep one concern in each pull request. The pull request form asks what changes and why, how you tested it, whether the
+changelog needs an entry, and what a reader should look at first.

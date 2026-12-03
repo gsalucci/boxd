@@ -1,6 +1,6 @@
 #!/bin/sh
 # boxd-setup [--key <public key file>] [--images] | --view-key <public key file>: sets up the host for boxd. Run as root after installing the
-# packages, again after changing BOXD_USER, BOXD_WORK, BOXD_TRUSTED_NET or BOXD_POWER. Safe to run again.
+# packages, again after changing BOXD_TRUSTED_NET or BOXD_POWER (BOXD_USER and BOXD_WORK are set before the first run). Safe to run again.
 # The package installs files; this command does the machine state:
 #   build account, its ssh key, the @work and @cache subvolumes, fstab lines, podman settings (work-setup)
 #   the main sshd refuses the build account and exempts BOXD_TRUSTED_NET from connection penalties

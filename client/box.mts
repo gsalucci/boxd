@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.99";
+export const VERSION = "0.4.100";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -119,8 +119,10 @@ container or, with --vm, a small virtual machine; the same box on every call) an
                    box keeps its engine when you leave this out, switching needs --recreate
   --container      ask for a container box explicitly (to switch a virtual machine back, with --recreate)
   --size <size>    size of a new virtual machine box: small (2 processors, 2 GB), medium (4 processors, 4 GB),
-                   large (the server's default machine, also what no --size means) or xlarge (8 processors, 12 GB). An
-                   existing box keeps its size; naming another one needs --recreate. Virtual machine boxes only
+                   large (the server's default machine, also what a new box with no --size gets) or xlarge (8 processors,
+                   12 GB). An existing box keeps its size; naming another one needs --recreate. A machine made again
+                   without --recreate or --size (removed, or its image file changed) is sized from its recorded
+                   memory peak (large at most; a peak too big for large keeps the size). Virtual machine boxes only
   --env <NAME>     hand the credential NAME from your environment to the command (repeatable; names ending in
                    _TOKEN, _KEY, _SECRET or _PASSWORD); sent by ssh's own environment passing, never on the command
                    line, in a file or a log

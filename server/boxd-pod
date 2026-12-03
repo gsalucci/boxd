@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.99
+VERSION=0.4.100
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -674,8 +674,8 @@ queue_gate() {
 # Retention: the host is kept clean by boxd itself, nobody cleans by hand (owner decision 2026-11-14). Only whole box
 # folders go, never single files of a box: unused for BOXD_KEEP_DAYS, or the least recently used one per reaper pass
 # while the work area is full (from BOXD_EVICT_AT percent until it is under BOXD_EVICT_TO), or the folder of a worktree
-# that is gone (`pod drop`, sent by the client's collector). Every removal is one line in cache/evictions.log
-# (epoch, box, reason; tab separated) and the next call of that box says it once.
+# that is gone (`pod drop`, sent by the client's collector). Each of these removals is one line in cache/evictions.log
+# (epoch, box, reason; tab separated; a reset (boxd-reset) removes folders too and logs none) and the next call of that box says it once.
 KEEP_DAYS=${BOXD_KEEP_DAYS:-14} EVICT_AT=${BOXD_EVICT_AT:-70} EVICT_TO=${BOXD_EVICT_TO:-60}
 for v in "$KEEP_DAYS" "$EVICT_AT" "$EVICT_TO"; do [[ $v =~ ^[0-9]+$ ]] || die "BOXD_KEEP_DAYS, BOXD_EVICT_AT and BOXD_EVICT_TO must be numbers"; done
 # Last use of a box folder: its stamp, or its own date when no call stamped it yet (a first sync is under way).

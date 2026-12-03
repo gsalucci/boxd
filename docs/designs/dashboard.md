@@ -1,6 +1,23 @@
 # boxd dashboard: the real service behind the designed interface (design, 2026-11-13)
 
-Status: workstreams 1 (the read-only server verbs, release 0.3.0), 2 (the collector and the service, `dashboard/`), 3 (the page, `dashboard/web/`) and 4 (a docker
+## Status
+
+3 December 2026, release 0.4.99: **built, with changes**. Everything the design asks for is built and in the default test
+runs: the read-only server verbs (`pod report`, `pod calls`, `pod log`, view keys), the collector and service (`dashboard/`),
+the page (`dashboard/web/`) and a deployment. The deployment differs from the plan: a docker stack
+(`dashboard/stack/`), not a system package. The first version still only reads, as decided: no button changes a host. Built
+differently from the design text: the stack form (workstream 4), the setting `listenAnywhere`, the page served by the
+service itself, and one more alert kind, `evicted` (a note at "Alert rules"). Also different: there is no password (the
+proxy has an access list for your own network) and the service listens on all addresses inside the docker network, not on
+loopback only. The verbs `pod drop` and `pod end`, which did not exist at design time (section 3), exist now; the page still
+has no button for them. Never built: notifications when an alert opens
+(decision 8), the alert for a host clock that is off by a minute, the actions of section 3, the package form, and every
+field listed in section 7. The detailed deviations are already in "Workstream 1 as built" to "Workstream 4 as built".
+Where the current behavior is documented: the verbs and the fields they print in `docs/pod-contract.md` ("The reading verbs");
+the install steps in `dashboard/stack/INSTALL.md`; the overview and a picture in the README ("The dashboard"); the settings of
+the service in `dashboard/stack/dashboard.json.example`. The settings of the hosts (`docs/settings.md`) are not the dashboard's.
+
+Draft note: workstreams 1 (the read-only server verbs, release 0.3.0), 2 (the collector and the service, `dashboard/`), 3 (the page, `dashboard/web/`) and 4 (a docker
 stack, `dashboard/stack/`) are built and in the test runs (see "Workstream 1 as built" to "Workstream 4 as built" and "Executable acceptance"). The system
 package form of workstream 4 is dropped by the owner's decision of 2026-11-14. Grounded in boxd 0.2.0 (`server/boxd-pod`, `power/boxd-idle`,
 `server/boxd-reset`, `client/box.mts`, `docs/pod-contract.md`) and in an earlier prototype
@@ -53,7 +70,7 @@ power module's state.
 | `load` (1, 5, 15 minutes) | load meter, "1 / 5 / 15 min" | `pod status` `load1` only | `pod report` keys `load1`, `load5`, `load15` (`/proc/loadavg`) |
 | `loadHist` | trend line, 2 hours | none | collector stores one `load1` sample per poll (section 2); gaps while the host sleeps |
 | `buildMemMaxGiB` | build-group memory meter maximum | cgroup `memory.max`, already read (`boxd-pod:297`) | `pod report` key `group_mem_max_mb` |
-| (memory used: the prototype sums invented box numbers, `boxd.js:208`) | build-group memory meter | `anon` plus `shmem` of `memory.stat` (since 2026-11-14; it was `memory.current` minus `inactive_file`); `pod status` gives only the free part | `pod report` key `group_mem_used_mb` |
+| (memory used: the prototype sums invented box numbers, `boxd.js:208`) | build-group memory meter | `anon` plus `shmem` of `memory.stat` (since 2026-11-14, plus `memory.swap.current` since 0.4.8; it was `memory.current` minus `inactive_file`); `pod status` gives only the free part | `pod report` key `group_mem_used_mb` |
 | `buildBoxLimit` | "limit per box" | setting `BOXD_LIMITS` (`boxd-pod:11`) | `pod report` key `box_mem_mb` |
 | `swap.usedGiB`, `swap.totalGiB` | swap meter | `/proc/meminfo` `SwapTotal`, `SwapFree` | `pod report` keys `swap_total_mb`, `swap_used_mb` |
 | `pressure.some10/some60/full10/full60` | pressure rows | cgroup `memory.pressure` (the monitor reads it, `monitor.sh:41`); the file is world readable | `pod report` keys `pressure_*` |
@@ -177,6 +194,9 @@ setup: the service starts anywhere with a host list and a key.
 
 ### Recommendation in detail (alternative A)
 
+- As built (0.4.x): the service runs in the docker stack of workstream 4, not under a system account. The program still
+  defaults to `/etc/boxd/dashboard.json` and `/var/lib/boxd-dashboard` (`dashboard/boxd-dashboard.mts:45`, `353`), but the stack
+  mounts `./dashboard.json` as `/config/dashboard.json` and `./data` as `/state` (`dashboard/stack/compose.yaml`).
 - **Where:** the homeserver, account `boxd-dashboard`, state in `/var/lib/boxd-dashboard`, settings in
   `/etc/boxd/dashboard.json`: the listen address (default `127.0.0.1:8377`), the poll interval, and the hosts in the
   order of the `hosts.order` of the agent's machine: name, address, port, build account, and whether the host sleeps. The homeserver,
@@ -214,8 +234,12 @@ setup: the service starts anywhere with a host list and a key.
   every 15 seconds (`If-None-Match`, so an unchanged document costs one small answer). `GET /api/ps?host=&box=` and
   `GET /api/log?host=&box=&run=&from=` serve the two on-demand reads. Nothing else is served; every other method
   than `GET` is answered 405.
+- As built (0.4.x): the page and its files are served by the service itself (`pageFiles`, `dashboard/boxd-dashboard.mts:125`), and a
+  container listens on `0.0.0.0:8377` only with `"listenAnywhere": true` (`dashboard/boxd-dashboard.mts:41-42`); nothing is
+  published, only the docker network `proxy` reaches it. The page asks again every 15 seconds (`dashboard/web/boxd.mjs:7`).
 - **Authentication:** none in the service. It listens on the loopback address only; the reverse proxy's basic
-  authentication is the door, as for your other pages. Nothing new to manage.
+  authentication is the door, as for your other pages. Nothing new to manage. As built: no password; the door is the
+  proxy's access list for your own network, and the service listens on `0.0.0.0` inside the docker network `proxy`.
 - **Language and runtime:** TypeScript compiled with `tsc-rs`, run as the emitted JavaScript on node, like the
   client. Built-in modules only (`node:http`, `node:child_process`, `node:fs`, `node:net`). No framework and no
   dependency, on the server or in the page; the front end stays plain files as the prototype is.
@@ -238,10 +262,15 @@ than one host. An alert groups its occurrences of the last 24 hours and carries 
 | `disk` | the work area is at or above the reset threshold | new |
 | `unreachable` | an always-on host does not answer. A host that sleeps is never an alert | new |
 
+As built (0.4.x): the rules are in `alerts` in `dashboard/fleet.mts:184-246` and match this table (`refused` at 242 still leaves out
+boxes named `agent-*`, `lock-wait` is 10 000 milliseconds at 13). One kind was added after the design: `evicted`
+(`dashboard/fleet.mts:214`), one alert per host for what the host's own retention removed in the last day, read from the
+`evicted` lines of `pod report` (0.4.1 and later).
+
 ## 3. Actions: the first version only reads
 
 Reading is safe. Every drawn button changes a live host that other agent sessions are using at that moment, and the
-page sits behind one shared password. **The first version draws no action button.** Where the design has one, the
+page was to sit behind one shared password (as built: an own-network access list, no password). **The first version draws no action button.** Where the design has one, the
 page shows the command the owner can run, so nothing is hidden. One state change remains and touches no host:
 acknowledging an alert, kept in the browser's own storage (an alert that happens again comes back).
 
@@ -252,11 +281,14 @@ acknowledging an alert, kept in the browser's own storage (an alert that happens
 | Power module switch | CUT, for good | It edits `/etc/boxd/boxd.conf` and restarts a service as root. Stays a host command |
 | Stop a box | CUT | `pod stop <box>` exists (`boxd-pod:307-311`): it removes the box and ends what runs in it; files stay. Needs a second key that is not limited to reads, a `POST` checked against cross-site request attacks (same-origin check and a token from the document), and a confirmation that names the runs it ends |
 | Recreate a box | CUT | There is no verb: `--recreate` is an option of a call with a command. Leave it to `box --recreate` |
-| Remove a box (delete its files) | CUT | No verb deletes one job folder; only a reset does. A new verb, and the same safeguards as "stop" |
-| End a run | CUT | A new verb that signals one detached run's process group (`term_runs` does it for all, locally, `boxd-pod:315-324`) |
+| Remove a box (delete its files) | CUT | At design time only a reset deleted a job folder; `pod drop <box>` does it now. The button would need the same safeguards as "stop" |
+| End a run | CUT | At design time this needed a new verb to signal one detached run's process group; `pod end <box> <run>` does that now (`term_runs` does it for all, locally, `boxd-pod:315-324`) |
 | Service start, reload, stop | CUT, for good | `boxctl` as root. The services view is information only |
 | Reset a host, reset all | CUT | `boxd-reset` as root; it kills every session's work. The reset view explains what a reset loses and keeps and prints the command. Its two checkboxes are corrected: `boxd-reset work` always removes the box files and keeps the caches, `boxd-reset all` also empties the caches (`boxd-reset:2-5`); "keep box files" does not exist |
 | Acknowledge, reopen an alert | kept, in the browser | Stored in the service only if the owner wants it shared between browsers |
+
+As built (0.4.x): on the client, `box drop` does what the "Remove a box" row asks for and `box stop --run <id>` what the
+"End a run" row asks for. The page still draws no button for either.
 
 Who may act, later: the proxy knows one user. Until it knows more, any action is the owner's, and each one is
 written to a log of the service with the time and the command sent.
@@ -264,6 +296,10 @@ written to a log of the service with the time and the command sent.
 ## 4. Contract
 
 ### Additions to `docs/pod-contract.md` (server 0.3.0)
+
+As built (0.4.x): these additions were made as written and live now in `docs/pod-contract.md` ("The reading verbs", and the rows
+of the commands table). The words they print grew after 0.3.0 (for example `gpus`, `mem_peak_mb`, `forwarding`, the
+`evicted` lines, the zram words, `keep_days`); the contract is the current list, this section is the first one.
 
 To add to the table under "Commands". All three are read only: no lock, no `.last-used` stamp, no call log line,
 no engine call that starts, stops or changes anything. Extra words: exit 125, `boxd-pod: unknown command`.
@@ -331,6 +367,10 @@ file `/etc/boxd/sshd_config` is kept on upgrade, so an old one must fail closed,
 the build port from one of them is not work for `boxd-idle`. Connections on port 22 always count. Empty by default.
 
 ### The document the service serves (`GET /api/fleet.json`)
+
+As built (0.4.x): the schema is still `schema: 1` (`dashboard/fleet.mts:180`). Later releases added optional fields only
+(for example `gpus` on a host with a card, `dashboard/fleet.mts:120`); `tests/fixtures/dashboard/fleet.json` is the document
+the tests compare against.
 
 Schema, in TypeScript notation. Times are milliseconds since 1970. Sizes are GiB, megabytes divided by 1024 and
 rounded to two decimals. `null` means "this host did not say" (asleep before it was ever seen, or an older server).
@@ -488,7 +528,7 @@ workstream are 38 (design scenario 1), 39 (2), 40 (5) and 41 (11) of `tests/pod-
 
 Files: `dashboard/fleet.mts` (pure: `fleet`, `parseAnswer`, `parseReport`, `parseStatus`, `parseList`, `parseCalls`, and the server's name patterns `BOX_RE`, `RUN_RE`),
 `dashboard/boxd-dashboard.mts` (settings, poll loop, state files, http), their emitted `.mjs` and `dashboard/tsconfig.json`. Tests:
-`tests/dashboard-data.test.mts` (the seam with the browser; assertions unchanged, no pending switch), `tests/dashboard-service.test.mts` (22 cases: the
+`tests/dashboard-data.test.mts` (the seam with the browser; assertions unchanged, no pending switch), `tests/dashboard-service.test.mts` (22 cases when written, 26 in 0.4.99: the
 poll loop against a fake `ssh` on `PATH`, the state files, the http side, the settings, the stale emitted file) and `tests/dashboard-capture.sh`
 (the seam with the server). Start by hand: `node dashboard/boxd-dashboard.mjs <settings.json>` (or `BOXD_DASHBOARD_SETTINGS`; default `/etc/boxd/dashboard.json`).
 
@@ -541,7 +581,7 @@ Deviations and additions, each small:
 Files: `dashboard/web/index.html`, `boxd.css` (the prototype's, with the rules of cut parts removed), `assets/fonts/` (the prototype's, local),
 `boxd-theme.js` (the stored theme, before first paint), `boxd-views.mjs` (pure: `newState`, `applyDoc`, `route`, `renderView`, `chrome`; importable by node, no
 `document`) and `boxd.mjs` (routing, events, polling, theme, focus and scroll). The prototype's `boxd.js` split as the design says; the modules are `.mjs`
-so node and the browser both read them as modules without a `package.json`. Tests: `tests/dashboard-web.test.mts` (9 cases: every view, including each host and
+so node and the browser both read them as modules without a `package.json`. Tests: `tests/dashboard-web.test.mts` (9 cases when written, 10 in 0.4.99: every view, including each host and
 box detail, rendered from `fleet.json`; the poll keeps route, sorting, filters, view mode and acknowledgements; the status bar; no view draws a host-changing
 action; the on-demand data; every host-supplied text escaped, with a fixture copy full of `<script>`, quotes and `&`; no inline script, handler or style, no
 outside reference in the folder) and three cases added to `tests/dashboard-service.test.mts` (the files and their types, the policy, every file the page names is
@@ -642,8 +682,9 @@ Observed on the real hosts unless a contract test is named. "A poll" means one r
 11. **A huge call log.** On a host whose call log is larger than 1 megabyte, a first `pod calls` answers with
     `next` minus `from` at most 1 048 576, and following `next` reaches `size`. (Also the contract cases, with
     `BOXD_READ_MAX`.)
-12. **The door.** A request to the public address without the password gets 401 from the proxy. From another
-    machine, a connection to the service's own port is refused: it listens on the loopback address only.
+12. **The door.** A request from outside your own network gets 403 from the proxy (its access list; there is no
+    password). The service publishes no port: it listens on `0.0.0.0:8377` inside the docker network `proxy`, so only
+    containers on that network reach it directly.
 13. **Nothing but reads.** A `POST` to any path answers 405. The build sshd's log on a host shows, for the
     dashboard's address, only the six reading commands.
 14. **A restart keeps the history.** After the service is restarted, the load trend and the calls of the last day
@@ -758,6 +799,10 @@ node --test tests/dashboard-data.test.mts tests/dashboard-service.test.mts tests
 - `tests/dashboard-service.test.mts`: the poll loop and the http side against a fake `ssh` (see "Workstream 2 as built").
 
 ## Not determined from the code (UNVERIFIED)
+
+Written on 13 November 2026 and not re-checked on the real hosts on 3 December 2026. The cgroup of a container (`mem_mb`) is read through
+`podman inspect` since workstream 1 but was still unverified on the real hosts (see its deviations). The reverse proxy is the owner's, limited to
+the own network (release 0.4.1); this repository still does not describe it. The other points are as open as they were.
 
 - Whether the build account can read `/run/boxd-idle/count` and `last` (they are made by root; the default mode
   would allow it).

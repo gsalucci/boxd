@@ -10,3 +10,5 @@ Which commands you ran, and their result.
 - [ ] No entry needed, because the behavior does not change
 
 ## Look at this first
+
+The part of the change that needs the most careful reading.
