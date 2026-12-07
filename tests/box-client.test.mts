@@ -732,7 +732,7 @@ type Repo = ReturnType<typeof newRepo>;
 type Servers = ReturnType<typeof servers>;
 const go = (rp: Repo, s: Servers, args: string[], env: Record<string, string> = {}) => runBox(args, { cwd: rp.cwd, env: { BOXD_HOST: "", HOME: s.home, FAKE_HOSTS: s.fake, ...env } });
 const probes = (calls: string[]) => calls.filter((c) => c.endsWith(" pod status")).sort();
-const probe = (n: string) => `ssh -o ConnectTimeout=3 -o BatchMode=yes boxd-${n} pod status`;
+const probe = (n: string) => `ssh -o ConnectTimeout=3 -o BatchMode=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=2 boxd-${n} pod status`;
 const rest = (calls: string[]) => calls.filter((c) => !c.endsWith(" pod status"));
 const sync = (rp: Repo, n: string) => `rsync -a --delete --mkpath --safe-links --exclude=/.git --filter=:- .gitignore ${rp.top}/ boxd-${n}:jobs/${rp.box}/src/`;
 const runLine = (rp: Repo, n: string, ...opts: string[]) => `ssh boxd-${n} pod run ${rp.box} ${opts.join(" ")} -- ${b64("true")}`.replace("  --", " --");
@@ -1156,7 +1156,7 @@ test("precedence: BOXD_HOST is for this call only and records nothing; --recreat
   assert.equal(rp.placed(), "tower\n");
   const re = go(rp, s, ["--recreate", "--no-sync", "true"]);
   assert.deepEqual(rest(re.calls), [runLine(rp, "tower", "--recreate")]);
-  assert.deepEqual(probes(re.calls), ["ssh -o ConnectTimeout=3 -o BatchMode=yes boxd-tower pod status"], "the load check of a placed worktree: its own host, once in 5 minutes");
+  assert.deepEqual(probes(re.calls), [probe("tower")], "the load check of a placed worktree: its own host, once in 5 minutes");
   writeFileSync(path.join(rp.cwd, ".git/boxd-host"), "gone\n");
   const again = go(rp, s, ["--no-sync", "true"]);
   assert.equal(probes(again.calls).length, 2);
@@ -2427,6 +2427,39 @@ test("a closed output pipe ends the program quietly: exit 0, nothing on stderr (
   const [code] = await once(child, "close");
   assert.equal(err, "");
   assert.equal(code, 0);
+});
+
+// 7 Dec: a build host fell asleep between the login and the answer of `pod status`; the probe's ssh waited for ever and `box hosts`
+// printed nothing. The fake ssh here never answers (its read of a fifo nobody writes); the time limit must end it.
+test("a probe that never answers is ended by its time limit: the host is unreachable, box hosts ends", { timeout: 60_000 }, async () => {
+  const s = servers([{ name: "a", status: FREE }]), dir = mkdtempSync(path.join(tmpdir(), "box-probe-")), hold = path.join(dir, "hold"); // its own folder: the file-wide cleanup of root may run first
+  execFileSync("mkfifo", [hold]);
+  const child = spawn(process.execPath, [TOOL, "hosts"], { cwd: repo, stdio: ["ignore", "pipe", "pipe"],
+    env: { PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: s.home, BOXD_GC: "0", CALLS: log, FAKE_HOSTS: s.fake, FAKE_STATUS_HOLD: hold, BOXD_PROBE_MS: "200" } });
+  let out = "";
+  child.stdout.on("data", (d: Buffer) => { out += d; });
+  try {
+    const [code] = await once(child, "close");
+    assert.equal(code, 0);
+    assert.equal(out, "a\talways on\tunreachable\t-\n");
+  } finally {
+    child.kill();
+    const w = openSync(hold, constants.O_RDWR | constants.O_NONBLOCK); writeFileSync(w, "go\n"); closeSync(w); // frees a fake left reading (a run without the limit)
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A malformed or oversized BOXD_PROBE_MS must not crash the probe (ERR_OUT_OF_RANGE) nor fire the timer after 1 ms (a value above 2^31-1).
+test("BOXD_PROBE_MS: a malformed value is the default, an oversized one is the top; a healthy host answering after 1 second stays awake", { timeout: 60_000 }, async () => {
+  const { probe } = await import(TOOL);
+  const dir = mkdtempSync(path.join(tmpdir(), "box-probems-")), oldPath = process.env.PATH;
+  writeFileSync(path.join(dir, "ssh"), "#!/bin/sh\nsleep 1\necho version=1\n"); chmodSync(path.join(dir, "ssh"), 0o755);
+  process.env.PATH = `${dir}:${oldPath ?? ""}`;
+  try {
+    for (const v of ["abc", "-5", "1.5", "", "0", "99999999999", "2147483648"]) {
+      assert.equal((await probe("h", { BOXD_PROBE_MS: v, HOME: dir })).state, "awake", `BOXD_PROBE_MS=${JSON.stringify(v)}`);
+    }
+  } finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("a box option after the command, with no --, is handed to the command: one warning, the call goes on as before", () => {

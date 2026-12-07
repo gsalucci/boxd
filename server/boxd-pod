@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.101
+VERSION=0.4.102
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -1609,7 +1609,8 @@ pod_run() {
         [ -z "$mine$gmine" ] || [ -z "$user" ] || [ -n "$cuser" ] || die "box $box was made without --user, asked for --user; add --recreate"
         [ -z "$mine$gmine" ] || [ -z "$kvm" ] || [ -n "$ckvm" ] || die "box $box was made without --kvm, asked for --kvm; add --recreate"
         [ -z "$mine$gmine" ] || [ -z "$gpu" ] || [ -n "$cgpu" ] || die "box $box was made without --gpu, asked for --gpu; add --recreate"
-        [ -z "$mine" ] || [ -z "$size" ] || [ "$size" = "$have" ] || die "box $box is $have, asked for $size; add --recreate"
+        # A size that never fits this host is said at once: --recreate would only meet the same final refusal (4 Dec, the laptop host).
+        [ -z "$mine" ] || [ -z "$size" ] || [ "$size" = "$have" ] || { out=$(vm_never "$size" "$(lim_mb "$(size_lim "$size")")"); die "${out:-box $box is $have, asked for $size; add --recreate}"; }
     fi
     asked=$size
     size=${size:-$have}

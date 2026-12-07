@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.102
+
+- **A host that falls asleep in the middle of a host check no longer holds the call.** The check (`pod status` over ssh,
+  made by `box hosts` and before a new box is placed) had a time limit only for the connection; on 7 Dec 2026 a host
+  went to sleep right after accepting one, and `box hosts` waited without end and listed no host at all. The check now
+  gives up after about 15 seconds of silence (ssh keepalive) and after 30 seconds in any case (`BOXD_PROBE_MS`); that
+  host is then unreachable and the other hosts are used as before.
+- **A machine size that could never fit the host is refused as such at once.** Asking an existing machine box for a
+  size that never fits this host (`--size xlarge` on a host whose cap is below 12288 MB) said "add --recreate", and
+  `--recreate` then met the "never fits" refusal; now the "never fits" refusal comes first, with or without
+  `--recreate`, and the box is kept. A size change that fits still asks for `--recreate`.
+
 ## 0.4.101
 
 - **A container box says when the out-of-memory killer took processes in it.** Before, only a command that itself ended

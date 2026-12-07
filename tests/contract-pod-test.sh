@@ -1969,6 +1969,12 @@ eq "never fits: pod queue, code, line and no ticket" "125 $NEVER no" "$rc $(cat 
 cg8; pod "pod run nv --vm --size xlarge --queued -- $B64"; eq "never fits: a queued pod run is refused for good, no ticket, no machine call" "125 $NEVER no 0" "$rc $(cat "$T/e/err") $(have nv) $(grep -cE "^(create|start|exec) " "$T/e/msb.log")"
 cg8; BOXD_VM_LIMITS="-c 4 -m 16G" pod "pod run nv --vm -- $B64"; eq "never fits: a default size above the cap is refused for good too" "125 boxd-pod: a machine of size large (16384 MB) never fits this host: its cap is 8192 MB; use a smaller --size here or another host" "$rc $(cat "$T/e/err")"
 cg8; BOXD_VM_COMMIT=50 pod "pod run nv --vm --size large -- $B64"; eq "never fits: the commit share is the bound when it is the tighter one" "125 boxd-pod: a machine of size large (8192 MB) never fits this host: its cap is 4096 MB; use a smaller --size here or another host" "$rc $(cat "$T/e/err")"
+# A box asked for another size: a size that never fits says so at once, not "add --recreate", which would only meet the same refusal
+# (4 Dec, the laptop host: a large box asked for xlarge, 12288 MB, on a 9443 MB cap). A size that fits keeps the sticky message. The box stays.
+cg8; pod "pod run nl --vm -- $B64"; pod "pod run nl --vm --size xlarge -- $B64"
+eq "never fits, size change: the final refusal at once, the box kept" "125 $NEVER yes" "$rc $(cat "$T/e/err") $(hasvm nl)"
+pod "pod run nl --vm --size xlarge --recreate -- $B64"; eq "never fits, size change: with --recreate the same refusal, the box kept" "125 $NEVER yes" "$rc $(cat "$T/e/err") $(hasvm nl)"
+pod "pod run nl --vm --size medium -- $B64"; eq "size change that fits: the sticky message" "125 boxd-pod: box nl is large, asked for medium; add --recreate" "$rc $(cat "$T/e/err")"
 cg8; printf 'anon %s\nshmem 0\n' $((6000 * 1048576)) > "$BOXD_CGROOT/boxd/memory.stat"; pod "pod queue nv vm large"; eq "never fits: a size within the cap that has no room now is still 75, with its ticket" "75 yes" "$rc $(have nv)"
 rm -f "$W/cache/queue/"*
 # the ticket is written although the top of the work area is not writable (on a real host it belongs to root)

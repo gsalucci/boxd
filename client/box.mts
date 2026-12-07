@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.101";
+export const VERSION = "0.4.102";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -632,11 +632,17 @@ const hostVersion = new Map<string, string>(), PLACE_FROM = "0.4.41", IDLE_DROP_
 const atLeast = (v: string | undefined, min: string) => { const a = (v ?? "").split(".").map(Number), b = min.split(".").map(Number), i = b.findIndex((x, j) => (a[j] ?? 0) !== x); return i < 0 || (a[i] ?? 0) > (b[i] as number); };
 // The place and the busy boxes the server tells a waiting call, at the end of its last line (docs/pod-contract.md, "The waiting line").
 const placeOf = (text: string) => /; (first in line|\d+ calls? waits? ahead of this one).*$/.exec(text.trimEnd().split("\n").pop() ?? "")?.[0].slice(2);
+// The probe's time limit: whole milliseconds, 1 up to the 32 bit timer's top; anything else (abc, -5, 1.5, empty) is the default,
+// and a larger number is the top, since a timer above it fires after 1 ms and ends a healthy probe at once.
+const probeMs = (env: Env) => { const n = Number(env.BOXD_PROBE_MS); return Number.isInteger(n) && n > 0 ? Math.min(n, 2 ** 31 - 1) : 30_000; };
 export async function probe(name: string, env: Env): Promise<HostState> {
   const target = wakeTarget(env, name);
   if (target && !(await answers(target, PROBE_SECONDS * 1000))) return { name, state: "asleep" };
   const r = await new Promise<{ code: number; out: string }>((resolve) => {
-    const c = spawn("ssh", ["-o", `ConnectTimeout=${PROBE_SECONDS}`, "-o", "BatchMode=yes", `boxd-${name}`, "pod status"], { stdio: ["ignore", "pipe", "ignore"] });
+    // ConnectTimeout ends at the login: a host that falls asleep after it (7 Dec 2026) held every probe, and so `box hosts`
+    // and the placement of a call, without end. The keepalive gives up on a silent host, the time limit (BOXD_PROBE_MS) on anything else.
+    const c = spawn("ssh", ["-o", `ConnectTimeout=${PROBE_SECONDS}`, "-o", "BatchMode=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", `boxd-${name}`, "pod status"],
+      { stdio: ["ignore", "pipe", "ignore"], timeout: probeMs(env) });
     let out = "";
     c.stdout.on("data", (d: Buffer) => { out += d; });
     c.on("error", () => resolve({ code: 255, out }));
