@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.103
+VERSION=0.4.104
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -260,16 +260,26 @@ esac'
 # of the kernel log before, then only the lines past that count. The exit code is the command's. A guest without dmesg (the
 # plain Void image, seen on the tower on 2026-11-16: the lines never came) reads the kernel's own device, each record without
 # its "level,sequence,time;" head; a guest where neither can be read counts and prints nothing.
+# Both wrappers are invisible to the command (since 0.4.104): no variable is assigned before it (the count and the words before
+# it stay positional parameters, so an exported n or s reaches it unchanged); it starts through exec in a subshell, so the
+# image's program runs, never a function of the wrapper or a builtin of its shell (k, echo, test); and the wrapper's own
+# standard error is closed while it waits, so the shell adds no "Killed" line. The first words mark the wrapper for PS_SCRIPT.
 # shortcut: a kernel log buffer that wrapped during the run shifts the count and may repeat an old line, when that shows: read /dev/kmsg sequence numbers.
-GUEST_KILLS='k() { if command -v dmesg >/dev/null 2>&1; then dmesg; else dd if="${BOXD_KMSG:-/dev/kmsg}" iflag=nonblock bs=8192 | sed "s/^[^;]*;//"; fi 2>/dev/null; }
-n=$(k | grep -c "Killed process")
-"$@"; rc=$?
-k | grep "Killed process" | tail -n +$((${n:-0} + 1)) | sed "s/^\[[^]]*\] *//; s/^/[boxd] guest kernel: /"
+GUEST_K=': boxd-kills; k() { if command -v dmesg >/dev/null 2>&1; then dmesg; else dd if="${BOXD_KMSG:-/dev/kmsg}" iflag=nonblock bs=8192 | sed "s/^[^;]*;//"; fi 2>/dev/null; }'
+GUEST_KILLS=$GUEST_K'
+set -- "$(k | grep -c "Killed process")" "$@"
+{ (shift; exec "$@" 2>&3 3>&-); rc=$?; } 3>&2 2>/dev/null
+k | grep "Killed process" | tail -n +$((${1:-0} + 1)) | sed "s/^\[[^]]*\] *//; s/^/[boxd] guest kernel: /"
 exit $rc'
+# The same for a foreground call without a terminal (since 0.4.104), on one line so that the engine call stays one line: the words
+# before the command are the box, its size word and its megabytes; the kill lines and one boxd line go to standard error. Seen on
+# 8 Dec 2026: builds in 4096 MB machines ended with exit 101 near kills, and their callers learned the cause only by guessing.
+GUEST_CALL_KILLS=$GUEST_K'; set -- "$(k | grep -c "Killed process")" "$@"; { (shift 4; exec "$@" 2>&3 3>&-); rc=$?; } 3>&2 2>/dev/null; b=$2 s=$3 m=$4; l=$(k | grep "Killed process" | tail -n +$((${1:-0} + 1)) | sed "s/^\[[^]]*\] *//"); if [ -n "$l" ]; then c=$(printf "%s\n" "$l" | grep -c .); [ "$c" = 1 ] && p=process || p=processes; { printf "%s\n" "$l" | sed "s/^/[boxd] guest kernel: /"; echo "boxd: the out-of-memory killer inside the machine of box $b ended $c $p during this command; the machine is size $s${m:+, $m MB}: a larger --size (with --recreate) or fewer jobs at once may fit"; } >&2; fi; exit $rc'
 
 # pod ps: run inside the box (container or vm), plain sh and /proc only, so any image works. One line per process,
 # oldest first: pid, elapsed seconds, processor seconds, working folder ("?" when unreadable), command. Leaves out
-# pid 1, the box's own keep-alive (sleep infinity, catatonit), this script with its helpers (ppid = $$) and the memory loop of
+# pid 1, the box's own keep-alive (sleep infinity, catatonit), the waiting shell of GUEST_KILLS and GUEST_CALL_KILLS (the command
+# itself shows), this script with its helpers (ppid = $$) and the memory loop of
 # GUEST_MEM_PEAK with its sleep (the pid file names it).
 # /proc times are in clock ticks of 1/100 s on Linux.
 PS_SCRIPT='read -r up _ </proc/uptime; up=${up%.*}; o=; m=$(cat "${BOXD_MEM_PEAK_PID:-/run/boxd-mem-peak.pid}" 2>/dev/null)
@@ -279,7 +289,7 @@ for d in /proc/[0-9]*; do
   read -r s 2>/dev/null <"$d/stat" || continue   # a process can end mid-scan; 2> first or dash prints the open error
   c=$(tr "\000\n\t" "   " 2>/dev/null <"$d/cmdline"); c=${c% }   # newlines and tabs would break the table
   [ -n "$c" ] || continue
-  case $c in "sleep infinity"|"catatonit -P"|catatonit) continue ;; esac
+  case $c in "sleep infinity"|"catatonit -P"|catatonit|"sh -c : boxd-kills;"*) continue ;; esac
   set -- ${s##*) }
   [ "$2" = $$ ] || [ "$p" = "$m" ] || [ "$2" = "$m" ] && continue
   shift 11; cpu=$(( ($1 + $2) / 100 )); shift 8
@@ -1878,7 +1888,7 @@ pod_run() {
         # The shared lock is taken here and the wrapper inherits it (it also takes its own below): the box is busy from now on, so the
         # next admission, which gets the room lock back at once, counts it.
         exec 8>>"$J/.running"; flock -s 8; exec 7>&-
-        [ -z "$vm" ] || eng+=(sh -c "$GUEST_KILLS" _)   # detached runs only: a foreground call has no log to hold the lines
+        [ -z "$vm" ] || eng+=(sh -c "$GUEST_KILLS" _)   # a detached run's log holds the lines; a foreground call uses GUEST_CALL_KILLS
         # The wrapper's own words are fixed (with this script's functions for the note of a machine that ended); the client's
         # words travel as arguments only. The shared lock on .running tells reap this box is busy.
         # The event record (pod events) goes to $WORK/cache/events, which no mount of the box shows: the box folder is mounted whole.
@@ -1931,7 +1941,8 @@ pod_run() {
         local call=c$$-${EPOCHREALTIME//[!0-9]/}-$RANDOM ep wp gone="" pp=$PPID
         trap 'gone=1' HUP TERM PIPE INT
         if [ -n "$vm" ]; then
-            msb exec --stream "${vu[@]}" "${ev[@]}" -e "BOXD_CALL=$call" -w /job/src "$name" -- "${argv[@]}" <&0 &   # msb itself, not vmx: $! must be the engine process
+            local sz; sz=$(cat "$J/.vm-size" 2>/dev/null); case $sz in small|medium|xlarge) ;; *) sz=large ;; esac
+            msb exec --stream "${vu[@]}" "${ev[@]}" -e "BOXD_CALL=$call" -w /job/src "$name" -- sh -c "$GUEST_CALL_KILLS" _ "$box" "$sz" "$(lim_mb "$(size_lim "$sz")")" "${argv[@]}" <&0 &   # msb itself, not vmx: $! must be the engine process
         else
             podman exec -i "${eu[@]}" "${ev[@]}" -e "BOXD_CALL=$call" -w /job/src "$name" "${argv[@]}" <&0 &
         fi

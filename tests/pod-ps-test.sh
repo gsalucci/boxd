@@ -55,4 +55,16 @@ eq "the memory loop and its sleep show when no pid file names them" "2" "$(sh -c
 eq "the memory loop and its sleep are left out when the pid file names the loop" "0" "$(BOXD_MEM_PEAK_PID="$T/mempid" sh -c "$PS_SCRIPT" | grep -cP "^($m|$kid)\t")"
 eq "other processes still show with the pid file set" "yes" "$(BOXD_MEM_PEAK_PID="$T/mempid" sh -c "$PS_SCRIPT" | grep -q "^$a" && echo yes)"
 
+# The waiting shell of a machine call's wrapper (GUEST_KILLS, GUEST_CALL_KILLS) is not work either; the command under it is.
+eval "$(sed -n '/^GUEST_K=/,/^GUEST_CALL_KILLS=/p' server/boxd-pod)"
+n=99995
+for w in "$GUEST_KILLS" "$GUEST_CALL_KILLS"; do
+    pre=(); [ "$w" != "$GUEST_CALL_KILLS" ] || pre=(box large 4096)
+    BOXD_KMSG=/dev/null sh -c "$w" _ "${pre[@]}" sleep $n >/dev/null 2>&1 & p=$!; pids+=("$p")
+    until kid=$(pgrep -P "$p" -f "^sleep $n$"); do kill -0 "$p" 2>/dev/null || break; done
+    pids+=($kid)
+    eq "a call's wrapper is left out, its command shows ($n)" "$kid" "$(sh -c "$PS_SCRIPT" | awk -F'\t' -v p="$p" -v k="$kid" '$1 == p || $1 == k {print $1}')"
+    n=$((n + 1))
+done
+
 [ "$fails" -eq 0 ] && echo "ALL OK" || { echo "$fails FAILED"; exit 1; }

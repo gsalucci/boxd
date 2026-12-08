@@ -766,7 +766,36 @@ eq "a guest without dmesg: the kill line is read from the kernel's device, an ol
 GN=$GN_KEEP; unset BOXD_KMSG
 eq "a guest with neither dmesg nor a readable device: the command and its exit code, nothing added" "out|EXIT 7" "$(guestrun 20261116-100000-0006 "" "echo out; $ADD; exit 7" nodmesg)"
 setup; vmbox "$box"; pod "pod run $box --vm -- $B64"
-eq "a foreground machine call is not wrapped" 0 "$(grep -- '-w /job/src' "$FAKE_MSB_LOG" | grep -c ' sh -c ')"
+eq "a foreground machine call is wrapped on one engine line, with the box, its size and megabytes before the command words" 1 "$(grep -c -- "^exec --stream -e BOXD_CALL=[^ ]* -w /job/src pod-$box -- sh -c .* _ $box large [0-9]* cargo test -p my crate\$" "$FAKE_MSB_LOG")"
+# The same kill lines for a foreground machine call, on standard error with one boxd line (8 Dec 2026: builds in 4096 MB machines
+# ended with exit 101 near kills and nothing said why). guestcall <dmesg before> <script> [bin folder]: the call's code, output and errors
+# (the server's own boxd-pod notes about the box left out).
+guestcall() {
+    local cmd; cmd=$(printf 'sh\0-c\0%s' "$2" | base64 -w0)
+    setup; vmbox "$box"; printf %s "$1" > "$T/e/dmesg"
+    export FAKE_GUEST=${3:-$GB} FAKE_DMESG=$T/e/dmesg; pod "pod run $box --vm -- $cmd"; unset FAKE_GUEST FAKE_DMESG
+    printf '%s|%s|%s' "$rc" "$(cat "$T/e/out")" "$(grep -v '^boxd-pod: ' "$T/e/err" | sed 's/, [0-9]* MB:/, N MB:/' | paste -sd'|')"
+}
+NOTE1="boxd: the out-of-memory killer inside the machine of box $box ended 1 process during this command; the machine is size large, N MB: a larger --size (with --recreate) or fewer jobs at once may fit"
+eq "guest kill during a foreground machine call: the kill line and one boxd line on standard error, the exit code kept" \
+    "101|out|[boxd] guest kernel: Out of memory: Killed process 1234 (python) total-vm:9kB|$NOTE1" "$(guestcall "" "echo out; $ADD; exit 101")"
+eq "two guest kills: both lines, counted" "2 1" "$(guestcall "" "$ADD; $ADD" | grep -o 'guest kernel: Out of memory' | grep -c .) $(guestcall "" "$ADD; $ADD" | grep -c 'ended 2 processes during this command')"
+eq "a kill line from before the call is not repeated, and no kill says nothing" "0|out|" "$(guestcall "$K0"$'\n' "echo out")"
+eq "a guest without dmesg or a readable device: nothing added, the exit code kept" "7|out|" "$(guestcall "" "echo out; $ADD; exit 7" "$GN")"
+# Neither wrapper is seen by the command: run the real texts of server/boxd-pod around commands that would tell (8 Dec 2026 review).
+eval "$(sed -n '/^GUEST_K=/,/^GUEST_CALL_KILLS=/p' "$(dirname "$0")/../server/boxd-pod")"
+mkdir -p "$T/words"; printf '#!/bin/sh\necho real-program\n' > "$T/words/k"; chmod +x "$T/words/k"
+for sh in sh bash $(command -v dash); do
+    for w in detached foreground; do
+        if [ $w = detached ]; then G=$GUEST_KILLS; pre=(); else G=$GUEST_CALL_KILLS; pre=(box large 4096); fi
+        wrap() { PATH="$T/words:$PATH" BOXD_KMSG=/dev/null "$sh" -c "$G" _ "${pre[@]}" "$@"; }
+        eq "$w wrapper ($sh): a command ended by a signal gets no added line, its code kept" "137|" "$(e=$(wrap sh -c 'kill -KILL $$' 2>&1 >/dev/null); echo "$?|$e")"
+        eq "$w wrapper ($sh): the command's own standard error still comes" "own" "$(wrap sh -c 'echo own >&2' 2>&1 >/dev/null)"
+        eq "$w wrapper ($sh): the caller's variables arrive unchanged" "1 2 3 4 5 6 7 8" "$(b=1 s=2 m=3 n=4 rc=5 l=6 c=7 p=8 wrap sh -c 'echo $b $s $m $n $rc $l $c $p')"
+        eq "$w wrapper ($sh): the program k runs, not the wrapper's function" "real-program" "$(wrap k)"
+        eq "$w wrapper ($sh): the image's echo runs, not the shell's builtin" "hi" "$(wrap echo -e hi)"
+    done
+done
 setup; pod "pod run $box --detach 20261116-100000-0007 -- $B64"
 until grep -q '^EXIT' "$W/jobs/$box/runs/20261116-100000-0007.log" 2>/dev/null; do sleep 0.05; done
 eq "a container box run is not wrapped" 0 "$(grep -c 'sh -c' "$FAKE_LOG")"

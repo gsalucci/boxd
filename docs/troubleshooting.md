@@ -215,10 +215,13 @@ You see exit 137, or a step of the command that died (any exit code), and, from 
 boxd: the out-of-memory killer ended <n> processes in box <box> during this command; the box's limit is <mb> MB (kernel log: dmesg)
 boxd: the command in box <box> was killed (exit 137): the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)
 boxd: the virtual machine of box <box> ended under this run: the host's out-of-memory killer ended a process of the boxes meanwhile (kernel log: dmesg)
+boxd: the out-of-memory killer inside the machine of box <box> ended <n> processes during this command; the machine is size <size>, <mb> MB: a larger --size (with --recreate) or fewer jobs at once may fit
 ```
 
 Why: the memory of the boxes together (or of one box) went over its cap. The kernel killed a process of the boxes, not
-necessarily the one that used the memory.
+necessarily the one that used the memory. The last line (a virtual machine box, since 0.4.104; a detached run's log has the
+same `[boxd] guest kernel: ...` lines) means the machine itself was too small for the work: its own kernel killed a process
+inside it, while the host had memory left.
 
 What to do: for a detached run, read what the host recorded:
 

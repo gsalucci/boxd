@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.104
+
+- **A foreground call in a machine box says when the machine's own out-of-memory killer took processes.** Detached runs in a
+  machine have printed the guest kernel's kill lines since 0.4.12; a foreground call printed nothing, so a build whose
+  compiler was killed inside the machine ended with a bare exit code. On 8 Dec 2026 builds in 4096 MB machines ended with exit
+  101 near such kills, and their callers then asked for a size the host could never give. Now a foreground call without a
+  terminal ends, after the command's own output, with the kill lines (`[boxd] guest kernel: Out of memory: Killed process ...`)
+  and one line on standard error: `boxd: the out-of-memory killer inside the machine of box <box> ended <n> processes during
+  this command; the machine is size <size>, <megabytes> MB: a larger --size (with --recreate) or fewer jobs at once may fit`.
+  The exit code is the command's; nothing is added when nothing was killed; a call on a terminal is unchanged.
+  The command does not see the wrapper, in a foreground call or a detached run: its environment is unchanged, the image's program
+  runs (not a shell builtin of the same name), no `Killed` line is added when it dies by a signal, and `box ps` leaves the
+  waiting shell out.
+
 ## 0.4.103
 
 - **Waiting calls no longer lose their place while they wait for the room lock.** On 8 Dec 2026 fifteen calls asked one
