@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.103
+
+- **Waiting calls no longer lose their place while they wait for the room lock.** On 8 Dec 2026 fifteen calls asked one
+  host for a machine at once. Each call takes the room lock in turn, and the line to it grew to 2 to 4 minutes, longer
+  than a ticket lives (`BOXD_QUEUE_LIVE`, 120 seconds since its last ask). Every ticket died while its call was still in
+  that line; each call that got the lock gave way to an earlier ticket that fitted, whose own call then found its ticket
+  gone and gave way in turn. Nobody was admitted for 35 minutes while the host had no machine running. A waiting call now
+  holds its ticket (a shared lock on the ticket file) from before it asks for the room lock until it is admitted or
+  refused, and a held ticket is live whatever its age.
+
 ## 0.4.102
 
 - **A host that falls asleep in the middle of a host check no longer holds the call.** The check (`pod status` over ssh,

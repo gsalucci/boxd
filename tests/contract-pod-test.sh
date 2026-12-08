@@ -1947,6 +1947,18 @@ rm -f "$FAKE_STATE/pod-y1" "$FAKE_STATE/pod-y2"; tk dead 100 box dead; pod "pod 
 eq "waiting line: a dead ticket (not refreshed within BOXD_QUEUE_LIVE) holds nobody back and is removed" "0 no" "$rc $(have dead)"
 rm -f "$FAKE_STATE/pod-z"; tk old 1000; touch -d @$(( $(date +%s) - 50 )) "$W/cache/queue/old"
 BOXD_QUEUE_LIVE=10 pod "pod run z -- $B64"; eq "waiting line: BOXD_QUEUE_LIVE sets how long a ticket lives (50 seconds old, 10 allowed)" "0 no" "$rc $(have old)"
+# 8 Dec 2026: fifteen waiting calls took minutes each to reach the room lock, every ticket died in that line, and nobody was admitted for
+# 35 minutes on an empty host. A ticket its call holds (in line for the room lock) is live, whatever its age.
+rm -f "$FAKE_STATE/pod-z"; tk held 1000 box dead; exec {hold}<"$W/cache/queue/held"; flock -s "$hold"
+pod "pod run z -- $B64"; eq "waiting line: a ticket past its time that its call still holds is live and holds back a call that needs new room" "75 yes" "$rc $(have held)"
+exec {hold}<&-; pod "pod run z -- $B64"; eq "waiting line: let go, the same ticket is dead and removed" "0 no" "$rc $(have held)"
+rm -f "$FAKE_STATE/pod-z" "$FAKE_STATE/pod-y"; tk y 1000 box dead; exec {room}>"$W/cache/vm-room.lock"; flock "$room"
+env "${CASE_ENV[@]}" SSH_ORIGINAL_COMMAND="pod run y --queued -- $B64" bash "$POD" </dev/null >"$T/e/o1" 2>&1 {room}>&- &   # the call must not inherit the test's hold on the room lock
+p=$!; until waits_on "$p" "$W/cache/vm-room.lock" || ! kill -0 "$p" 2>/dev/null; do :; done
+pod "pod status"
+eq "waiting line: a queued call in line for the room lock holds its ticket, so it stays live past its time" "held waiting=1" "$( ( exec {t}<"$W/cache/queue/y" && flock -n -x "$t" ) 2>/dev/null && echo free || echo held) $(tr '\t' '\n' < "$T/e/out" | grep '^waiting=')"
+exec {room}>&-; wait "$p"; eq "waiting line: given the lock, that call is admitted and its ticket is spent" "0 no" "$? $(have y)"
+rm -f "$FAKE_STATE/pod-y"
 rm -f "$FAKE_STATE/pod-z"; tk big 1000 "vm 8192"; pod "pod run z -- $B64"
 eq "waiting line: an older ticket for a machine that does not fit holds back no container call that fits" "0 yes" "$rc $(have big)"
 rm -f "$FAKE_STATE/pod-z"; qroom; rm -f "$W/cache/queue/"*; ctrbox b; exec 9<"$W/jobs/b/.running"; flock -s 9; unhold; tk q 1000

@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.102
+VERSION=0.4.103
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -597,7 +597,8 @@ box_fit() {
 # The waiting line (docs/pod-contract.md): a call made with --queued (the client's --wait) that is refused for room leaves a ticket
 # in cache/queue, a folder of the build account that no box mounts: "<epoch of the first ask> vm <megabytes>" or "<epoch> box"; its
 # modification time is the last ask. A ticket is live when that was no more than BOXD_QUEUE_LIVE seconds ago (120: four asks of the
-# client's 30 seconds). All of it is read and written under the room lock (vm-room.lock), so two callers cannot both pass.
+# client's 30 seconds), or while its call holds it in line for the room lock (queue_hold, a shared lock taken before the room lock).
+# All of it is read and written under the room lock (vm-room.lock), so two callers cannot both pass.
 QUEUE_LIVE=${BOXD_QUEUE_LIVE:-120}
 [[ $QUEUE_LIVE =~ ^[0-9]+$ ]] || die "BOXD_QUEUE_LIVE must be a number"
 QUEUE=$WORK/cache/queue
@@ -609,10 +610,16 @@ queue_live() {
     for f in "$QUEUE"/*; do
         [ -f "$f" ] || continue
         t= need=; read -r t need <"$f" 2>/dev/null
-        if [[ $t =~ ^[0-9]+$ ]] && [ $((now - $(stat -c %Y "$f" 2>/dev/null || echo 0))) -le "$QUEUE_LIVE" ]; then printf '%s %s %s\n' "$t" "${f##*/}" "$need"
+        # Live: asked lately, or its call holds it while in line for the room lock (queue_hold); a fresh descriptor, so the lock test creates no file.
+        if [[ $t =~ ^[0-9]+$ ]] && { [ $((now - $(stat -c %Y "$f" 2>/dev/null || echo 0))) -le "$QUEUE_LIVE" ] || ! ( exec 4<"$f" && flock -n -x 4 ) 2>/dev/null; }; then printf '%s %s %s\n' "$t" "${f##*/}" "$need"
         else [ "${1:-}" != sweep ] || rm -f "$f"; fi
     done | sort -k1,1n -k2,2
 }
+# queue_hold <box>: a call with the word whose ticket exists holds it (a shared lock on the ticket file, descriptor 3) from before it asks
+# for the room lock until it is admitted or refused, so the ticket stays live however long the line to the lock is (8 Dec 2026: fifteen
+# waiting calls took 2 to 4 minutes each to reach the lock, every ticket died in that line, each call gave way to an earlier ticket whose
+# own call then found itself without a place, and nobody was admitted for 35 minutes on an empty host).
+queue_hold() { [ -n "${queued:-}" ] && [ -f "$QUEUE/$1" ] || return 0; { exec 3<"$QUEUE/$1" && flock -s 3; } 2>/dev/null || true; }
 hhmm() { date -d "@$1" +%H:%M; }
 # join_max <max> <items...>: the items joined by ", ", past max the rest as " and <n> more".
 join_max() {
@@ -1667,6 +1674,7 @@ pod_run() {
     fi
     if [ -n "$vm" ] && [ -n "$start" ]; then
         # One admission at a time: the lock is held until the sandbox exists, so two first calls cannot both take the last room.
+        queue_hold "$box"
         exec 7>"$WORK/cache/vm-room.lock"
         flock 7
         queue_look "$box"
@@ -1685,6 +1693,7 @@ pod_run() {
     # nothing and is never refused here. The room lock is held until this call holds .running below, so ten calls at once are
     # counted one after the other, each seeing the busy boxes of those before it.
     if [ -z "$vm" ] && [ "$BOX_RESERVE" -gt 0 ] && ! box_busy "$box"; then
+        queue_hold "$box"
         exec 7>"$WORK/cache/vm-room.lock"
         flock 7
         queue_look "$box"
@@ -1698,7 +1707,7 @@ pod_run() {
         fi
         [ -z "$box_why" ] || room_refused "$box" box "no room for another busy box ($box_why); wait for one to end$(have_msb && vm_calm && echo ', or stop a machine that has no run (box stop)')"
     fi
-    rm -f "$QUEUE/$box" 2>/dev/null   # admitted (or never refused): the call's ticket, if any, is spent
+    rm -f "$QUEUE/$box" 2>/dev/null; exec 3<&-   # admitted (or never refused): the call's ticket, if any, is spent, and its hold let go
     if [ -n "$recreate" ] || [ -n "$rebuilt" ]; then
         [ -z "$pc" ] || podman rm -f "$name" >/dev/null
         [ -z "$vc" ] || vm_rm "$name"
@@ -2064,6 +2073,7 @@ pod_queue() {
         *) die "unknown command" ;;
     esac
     mkdir -p "$WORK/cache" || die "cannot create $WORK/cache"
+    queue_hold "$box"
     exec 7>"$WORK/cache/vm-room.lock"
     flock 7
     queue_look "$box"
