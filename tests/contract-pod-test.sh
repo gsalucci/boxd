@@ -1445,6 +1445,20 @@ eq "pressure: a folder used within the box lifetime is never taken, however full
 : > "$FAKE_DF"; reapnow 100000; eq "pressure: an unreadable fill level removes nothing and the reaper still exits 0" "0 live" "$rc $(folders)"
 unset FAKE_DF
 
+# Under pressure the image archives of boxes already gone go first, whatever their age, and end the pass (9 Dec 2026: on a build host they
+# held most of the disk while the pressure took a folder a minute). The archive of a box whose folder is here and one tied to no box stay.
+setup; export FAKE_DF=$T/e/df; : > "$BOXD_POD_CLEAN"
+mkdir -p "$W/cache/images" "$W/jobs"/{a,b}/src; touch -d @100 "$W/jobs/a/.last-used" "$W/jobs/b/.last-used"
+: > "$W/cache/images/built-gone.tar"; : > "$W/cache/images/built-gone2.tar"; : > "$W/cache/images/built-a.tar"; : > "$W/cache/images/agent.tar"; : > "$W/cache/images/push.x1"
+echo 70 > "$FAKE_DF"; reapnow 100000
+eq "pressure: the fresh archives of gone boxes go first and no folder goes in that pass" "a b|agent.tar built-a.tar push.x1" "$(folders)|$(ls "$W/cache/images" | paste -sd' ')"
+eq "pressure: one line for them" "images	disk 70 percent full|image-archives	disk 70 percent full, 2 files of boxes already removed" "$(evlog)"
+reapnow 100000
+eq "pressure: with none left the next pass takes a folder as before, and its archive with it" "b|agent.tar push.x1" "$(folders)|$(ls "$W/cache/images" | paste -sd' ')"
+echo 50 > "$FAKE_DF"; : > "$W/cache/images/built-gone3.tar"; reapnow 100000
+eq "pressure: without pressure a young archive of a gone box waits for the daily pass" "built-gone3.tar" "$(ls "$W/cache/images" | grep built- | paste -sd' ')"
+unset FAKE_DF
+
 # A change time cannot be set, so the pass runs on the reaper's fake clock (--now): thirty days after the real time, what was written now is old.
 setup; export FAKE_DF=$T/e/df; : > "$BOXD_POD_CLEAN"; echo 70 > "$FAKE_DF"
 mkdir -p "$W/cache/pod/m2" "$W/jobs"; touch -d @100 "$W/cache/pod/m2/a.jar"; : > "$W/cache/pod/m2/b.jar"
@@ -1567,8 +1581,10 @@ eq "image build: no store, no archive: the clear refusal, no build" "125|0" "$rc
 # pod drop: an order (box drop) removes the box and its folder; its reason is "dropped on request". The collector sends pod drop <box> idle (worktree gone).
 setup; mkdir -p "$W/cache"
 pod "pod run $box -- $B64"; eq "drop: the box exists first" "pod-$box" "$(ls "$FAKE_STATE")"
+mkdir -p "$W/cache/images"; : > "$W/cache/images/built-$box.tar"; : > "$W/cache/images/built-other.tar"
 pod "pod drop $box"; eq "drop: box and folder go" "0||" "$rc|$(ls "$FAKE_STATE")|$(folders)"
 eq "drop: logged with its reason" "$box	dropped on request" "$(evlog)"
+eq "drop: the box's image archive goes with it, another box's stays" "built-other.tar" "$(ls "$W/cache/images" | paste -sd' ')"
 eq "drop: the image built for the box goes with it, on both engines" "rmi localhost/built-$box:latest|image rm localhost/built-$box:latest" "$(grep '^rmi' "$FAKE_LOG" | paste -sd'|')|$(grep '^image rm' "$FAKE_MSB_LOG" | paste -sd'|')"
 pod "pod drop $box"; eq "drop: nothing there is exit 0 and no second line" "0 1" "$rc $(wc -l < "$W/cache/evictions.log")"
 pod "pod drop ../x"; eq "drop: a bad name is refused" 125 "$rc"

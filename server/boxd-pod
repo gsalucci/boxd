@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.104
+VERSION=0.4.105
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -729,6 +729,7 @@ drop_box() {
         [[ $mb =~ ^[0-9]+$ ]] || mb=
         podman unshare rm -rf -- "$J" </dev/null 9>&- || exit 1
         rm -rf -- "$WORK/cache/events/$box"   # the event records of its runs (outside the folder the box writes)
+        rm -f -- "$WORK/cache/images/built-$box.tar"   # its built image's archive for the machine engine: nothing reads it without the folder
         # The image built from the box's Containerfile has no other user (an image that is not there is no error).
         podman rmi "localhost/built-$box:latest" </dev/null >/dev/null 2>&1 9>&-
         ! have_msb || vmx image rm "localhost/built-$box:latest" </dev/null >/dev/null 2>&1 9>&-
@@ -811,9 +812,11 @@ evict_caches_pass() {
 }
 # The image archives of boxes (cache/images): built-<box>.tar belongs to the box <box> and stays while its folder is here; any
 # other archive (a pushed image's temporary file, an agent's own image) cannot be tied to a box, age alone decides.
+# evict_archives orphans: only the archives of boxes whose folder is gone, whatever their age (disk pressure).
 evict_archives() {
-    local f
-    find "$WORK/cache/images" -maxdepth 1 -type f -mtime "+$KEEP_DAYS" -printf '%f\n' 2>/dev/null | while IFS= read -r f; do
+    local f which=(-mtime "+$KEEP_DAYS")
+    [ "${1:-}" != orphans ] || which=(-name 'built-*.tar')
+    find "$WORK/cache/images" -maxdepth 1 -type f "${which[@]}" -printf '%f\n' 2>/dev/null | while IFS= read -r f; do
         [[ $f =~ ^built-(.+)\.tar$ ]] && [ -d "$WORK/jobs/${BASH_REMATCH[1]}" ] && continue
         rm -f -- "$WORK/cache/images/$f" && echo "$f"
     done
@@ -832,7 +835,7 @@ evict_daily() {
     return 0
 }
 evict() {
-    local now=$1 keep=$((KEEP_DAYS * 86400)) list s box pct flag=$WORK/cache/.evicting
+    local now=$1 keep=$((KEEP_DAYS * 86400)) list s box pct n flag=$WORK/cache/.evicting
     # Not before this boot's clear: removing a box asks microsandbox, which trusts process ids from before the reboot.
     if have_msb && [ ! -e "$CLEAN" ]; then return 0; fi
     [ -d "$WORK/jobs" ] && mkdir -p "$WORK/cache" || return 0
@@ -855,6 +858,10 @@ evict() {
         evict_caches_pass "$now" "$pct"
     elif [ "$pct" -lt "$EVICT_TO" ]; then rm -f "$flag" "$WORK/cache/.evicting-caches"; fi
     [ -e "$flag" ] || return 0
+    # Archives of boxes already gone go before any folder, and end the pass (9 Dec 2026: on a build host 182 of them, left by removals
+    # before 0.4.105, held most of the work area while the pressure took 71 folders in 70 minutes and the fill fell 3 points).
+    n=$(evict_archives orphans | wc -l)
+    if [ "$n" -gt 0 ]; then printf '%s\timage-archives\tdisk %s percent full, %s files of boxes already removed\n' "$now" "$pct" "$n" >> "$WORK/cache/evictions.log"; return 0; fi
     # One folder per pass: freed space shows up late on btrfs, so the next pass measures again before taking more.
     # A folder used within the box lifetime (BOXD_TTL) is never taken.
     while read -r s box; do

@@ -527,11 +527,14 @@ logs nothing: the log never creates the folder, and a failed write is ignored.
     pull into a folder that has one), or the folder's own date when no call stamped it yet;
   - **the work area is full**: from `BOXD_EVICT_AT` percent (default 70, as `df` reports it: a percent of the whole file system the work area is on) the least recently used folder goes, one per
     pass (freed space shows late on btrfs, so each pass measures again), until the fill level is under `BOXD_EVICT_TO` (default 60;
-    the state between passes is the file `cache/.evicting`). A folder used within `BOXD_TTL` is never taken. The reset of the whole
+    the state between passes is the file `cache/.evicting`). Before any folder, each such pass first removes the image archives of boxes
+    whose folder is already gone (`cache/images/built-<box>.tar`, whatever their age; since 0.4.105) and, when it removed one, ends there
+    with one line in `cache/evictions.log`, box column `image-archives`, reason `disk <n> percent full, <count> files of boxes already
+    removed`. A folder used within `BOXD_TTL` is never taken. The reset of the whole
     work area by the power module (`BOXD_RESET_AT`, 85) stays as the last resort. The defaults suit a disk that is boxd's own. On a disk the system shares (`work_shared=yes` in `pod report`) 70 percent of that disk is no budget for build data: `work-setup` writes lower levels into the settings file once (`BOXD_EVICT_AT` the fill of the disk at that moment plus 20 points, rounded up to the next 5 and at most 70, `BOXD_EVICT_TO` ten less, `BOXD_KEEP_DAYS=3`), unless the file sets one of the three;
   - **its worktree is gone**: `pod drop <box> idle` from the client's collector (kept while a run or a call goes).
   **Images.** The image built from a box's Containerfile (`localhost/built-<box>:latest`) is removed with the box's folder, on both
-  engines. When disk pressure starts (once per episode, before the first folder goes) every named image goes unless a box uses it (the
+  engines, and so is its archive `cache/images/built-<box>.tar` (since 0.4.105; before, it stayed until the daily pass below). When disk pressure starts (once per episode, before the first folder goes) every named image goes unless a box uses it (the
   engines refuse those: `podman rmi`, `msb image rm` without force) or it is the built image of a box whose folder is still there; then
   the dangling layers (`podman image prune -f`) and the records of pushed machine images (`cache/pushed-vm-*`). The log line's box column
   is `images`. Images come back by themselves (pulled, loaded from `BOXD_IMAGES_DIR`, built again); only an image sent with

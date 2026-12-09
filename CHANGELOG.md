@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.105
+
+- **Removing a box removes its image archive, and disk pressure removes the archives of removed boxes first.** A machine box
+  built from a Containerfile keeps its image as an archive, `cache/images/built-<box>.tar`. Removing the box left that file
+  behind until the daily pass, 7 to 14 days later. On 9 Dec 2026 on a build host, 182 such files of removed boxes held most of the
+  work area. The disk-pressure pass removes box folders only, so it took 71 of them in 70 minutes while the fill fell only
+  from 45 to 42 percent. Now every removal of a box (by age, by disk pressure, `box drop`, the collector) takes its archive
+  with it. While the disk is over `BOXD_EVICT_AT`, each pass first removes the archives of boxes already gone, whatever their
+  age, and takes no folder in that pass; `cache/evictions.log` gets one line, `image-archives`, `disk <n> percent full,
+  <count> files of boxes already removed`.
+
 ## 0.4.104
 
 - **A foreground call in a machine box says when the machine's own out-of-memory killer took processes.** Detached runs in a
