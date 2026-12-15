@@ -451,7 +451,7 @@ case $(log) in *"--memory 12g --memory-swap 16g --pids-limit 4096 --cpu-shares 1
 eq "default limits" yes "$r"
 setup; printf 'BOXD_LIMITS="--memory 1g"\nBOXD_IMAGE=docker.io/library/alpine:3\n' > "$T/pod.conf"
 BOXD_CONF="$T/pod.conf" pod "pod run $box -- $B64"
-eq "settings file sets limits and default image" "--memory 1g docker.io/library/alpine:3 sleep infinity" "$(grep '^run ' "$FAKE_LOG" | grep -o -- '--memory 1g .*')"
+eq "settings file sets limits and default image" "--memory 1g --entrypoint= docker.io/library/alpine:3 sleep infinity" "$(grep '^run ' "$FAKE_LOG" | grep -o -- '--memory 1g .*')"
 
 # Interactive run gets a terminal
 setup; export SSH_TTY=/dev/pts/9
@@ -1134,6 +1134,9 @@ BOXD_BOX_RESERVE=0 pod "pod run c -- $B64"; eq "idle machines for a container ca
 # grower, not a machine. The badness of a process is its memory plus score/1000 of the cgroup's limit, so 1000 adds the whole cap.
 setup; pod "pod run $box -- $B64"
 eq "a container box is created with a raised out-of-memory score" yes "$(grep -q '^run .* --oom-score-adj 1000 ' "$FAKE_LOG" && echo yes || echo no)"
+# The image's own ENTRYPOINT is reset, so the box's main process is `sleep infinity`: a Docker image whose entrypoint ends made
+# the box stop a few seconds after every start, killing every command in it with 137 (15 Dec 2026).
+eq "a container box resets the image's entrypoint and runs sleep infinity" yes "$(grep -q '^run .* --entrypoint= .* sleep infinity$' "$FAKE_LOG" && echo yes || echo no)"
 # A command in a container box that the kernel's out-of-memory killer took (exit 137, the oom_kill counter rose): the run says so.
 ctrkill() {   # ctrkill <exit code> <oom kills before> <after>: exit code and standard error of a foreground call
     setup; mkdir -p "$BOXD_CGROOT/boxd"; printf 'oom_kill %s\n' "$2" > "$BOXD_CGROOT/boxd/memory.events"

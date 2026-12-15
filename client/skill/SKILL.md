@@ -88,7 +88,11 @@ a JSON object (`exit`, `waitable`, per host `host`, `state`, `reason` and the fi
   a missing tool may only be missing from the old copy, and `--recreate` gives the new one.
 - Your own image: a Containerfile in the worktree and `box --image-file <path> <command...>` (path relative to the
   worktree top, no `..`, not with `--image`). The server builds it on every call and replaces the box when the image
-  changed; files under `/job` stay. A failed build exits 125 with its output on standard error.
+  changed; files under `/job` stay. A failed build exits 125 with its output on standard error. The build folder is the
+  file's own folder (`podman build -f <file> <its folder>`), not the worktree top: `COPY` paths are relative to it.
+  `FROM` names the registry (`docker.io/library/ubuntu:22.04`): a short name (`ubuntu:22.04`) is refused. A box never
+  runs the image's `ENTRYPOINT` or `CMD` (since 0.4.108; before, an entrypoint that ended stopped the box and every
+  command died with 137): start the program as the box command, with `--detach` for one that keeps running.
 - Image from a private registry: the server holds no login. On your machine run `box image push [--vm] <ref>`, then
   `box --image <ref> ...`.
 - `--vm` only when the work needs docker or podman inside, its own kernel, root, isolation for untrusted code (but see

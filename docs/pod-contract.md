@@ -383,7 +383,10 @@ the file keeps its limit, silently. The real fix is a guest kernel not built sma
 
    c. **Create or start.** Then remove what step 4 marked for removal, and:
       - container, missing:
-        `podman run -d --init --name pod-<box> --hostname <box> --label boxd.box=<box> [--userns=keep-id --label boxd.user=1 -e HOME=/job/home, with --user] [--device /dev/kvm --label boxd.kvm=1, with --kvm] [--device nvidia.com/gpu=all --label boxd.gpu=1, with --gpu] -v /work/jobs/<box>:/job -v /work/cache/pod:/cache -w /job/src --pull=missing <env> --oom-score-adj 1000 <limits> <ref> sleep infinity`,
+        `podman run -d --init --name pod-<box> --hostname <box> --label boxd.box=<box> [--userns=keep-id --label boxd.user=1 -e HOME=/job/home, with --user] [--device /dev/kvm --label boxd.kvm=1, with --kvm] [--device nvidia.com/gpu=all --label boxd.gpu=1, with --gpu] -v /work/jobs/<box>:/job -v /work/cache/pod:/cache -w /job/src --pull=missing <env> --oom-score-adj 1000 <limits> --entrypoint= <ref> sleep infinity`,
+        `--entrypoint=` (since 0.4.108) empties the image's own `ENTRYPOINT`, so the box's main process is `sleep infinity`: an image
+        whose entrypoint is a start script that ends (common in images written for docker) stopped the box seconds after each start,
+        so every command in it died with 137. The image's `CMD` was never used.
         `--pull=missing` states what podman does by default (pull only an image the store lacks) so a host setting cannot change it: an image put into the store by `box image push` is used as it is;
         limits `BOXD_LIMITS`, default `--memory 12g --memory-swap 16g --pids-limit 4096 --cpu-shares 1024`
         (this podman has no `--cpu-weight`; 1024 shares is weight 100, equal for every box).

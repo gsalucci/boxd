@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.108
+
+- **A container box ignores the image's `ENTRYPOINT`.** A box is started as `<image> sleep infinity` so it stays up between calls. An
+  image with its own entrypoint (a start script, common in images written for docker) ran that script as the box's main process
+  instead; when the script ended, the box stopped, and every command running longer than a few seconds died with exit 137, with
+  no out-of-memory kill anywhere (15 Dec 2026, a game runtime's image in a `--gpu` box). Now the box is created with
+  `--entrypoint=`. A box made before 0.4.108 keeps its old start until it is made again: `--recreate` once, or a changed
+  `--image-file`.
+- **Documentation:** an `--image-file` build runs in the file's own folder, and `FROM` must name the registry.
+
 ## 0.4.107
 
 - **`box --include` no longer follows links into other folders.** The walk of an included folder followed a link to a

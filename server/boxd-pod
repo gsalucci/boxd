@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.107
+VERSION=0.4.108
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -1765,10 +1765,12 @@ pod_run() {
         # whole cap and when the build cgroup is full the grower in a container dies before any machine (BOXD_LIMITS may override).
         # shortcut: boxes made before 0.4.9 keep their old score until recreated (--recreate, or retention removing them), when that
         # matters: write 1000 to the init process's /proc/<pid>/oom_score_adj on each call (children inherit it).
+        # --entrypoint=: the image's own ENTRYPOINT would run as the box's main process with "sleep infinity" as its words; one
+        # that ends (a Docker image's start script) stopped the box seconds after each start, killing every command with 137.
         podman run -d --init --name "$name" --hostname "$box" --label "boxd.box=$box" "${uflags[@]}" \
             -v "$J:/job" -v "$WORK/cache/pod:/cache" -w /job/src --pull=missing \
             "${CACHE_ENV[@]}" \
-            --oom-score-adj 1000 $LIMITS "$image" sleep infinity 9>&- 7>&- >/dev/null || die "cannot create box $box"
+            --oom-score-adj 1000 $LIMITS --entrypoint= "$image" sleep infinity 9>&- 7>&- >/dev/null || die "cannot create box $box"
     elif [ -n "$start" ]; then
         podman start "$name" 9>&- 7>&- >/dev/null || die "cannot start box $box"
     fi
