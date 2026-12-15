@@ -51,7 +51,7 @@ message.
 | 75 | no room on any host (or a placed worktree must move by hand); nothing started | add `--wait`, start fewer builds, or run the `box --host <name> ...` command the message prints |
 | 125 | with a `boxd-pod: <reason>` line, the server refused: registry not allowed, image build failed (the old box stays), size never fits, `--user` or `--vm` unsupported, `--gpu` on a host with no card | read the reason on standard error; nothing ran |
 | 129 | the call's starter was gone, so the command in the box was ended too, perhaps half done; for `box log --follow`: the run ended with no exit code (box or host went down, nothing restarts it) | check what it did, then start again; use `--detach` for work that must outlive you |
-| 255 | ssh failed. With `...; nothing was started`: the host is unreachable and nothing ran. Without those words the connection may have been lost after the command started: it may have run in part or whole | nothing ran: retry, or use another host (the message names those with room). Otherwise check `box ps`, `box runs` and the command's effects before running it again |
+| 255 | ssh failed. With `...; nothing was started`: the host is unreachable and nothing ran (`took the connection but did not answer`: the host is up but overloaded, most often its boxes are short of memory; wait a few minutes). Without those words the connection may have been lost after the command started: it may have run in part or whole | nothing ran: retry, or use another host (the message names those with room). Otherwise check `box ps`, `box runs` and the command's effects before running it again |
 
 With `--pull`, a command that ended with 0 whose copy back failed gives `rsync`'s code, after `box: pull <path> failed`
 or `nothing pulled`: the command succeeded, so fetch with `box pull <path>` and do not run it again.
@@ -251,6 +251,10 @@ a JSON object (`exit`, `waitable`, per host `host`, `state`, `reason` and the fi
   denied" there. Make the box with `--user`, or point that account's tools at its own home (`CARGO_HOME=/home/builder/.cargo`).
 - `/cache` keeps what a tool downloaded, not what it installed with the system package manager: a Playwright
   browser under `/cache/xdg/ms-playwright` may still need `playwright install-deps chromium` in each new box.
+- `boxd-pod: ... this host's boxes are short of memory ...` (at the start of a call, or with the time while it runs; a
+  detached run's log has it) means every process of the boxes there is waiting for memory: the command is slow and the
+  kernel may end a process. Use another host or wait. `... UTC the out-of-memory killer ended <n> processes in box <box>`
+  means it did, in your box, just now.
 - Memory kills inside a machine box: `box --no-sync -- sh -c 'free -m; dmesg | grep "Out of memory"'` (after a detached
   run: `guest_kills` in `box log <run> --events`); a count above 0 means the kernel there ended a process for lack of memory.
 

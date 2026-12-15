@@ -24,7 +24,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-export const VERSION = "0.4.108";
+export const VERSION = "0.4.109";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -181,7 +181,8 @@ container or, with --vm, a small virtual machine; the same box on every call) an
                    that its next build starts cold; asked at most once in 5 minutes; never while a run of its box still runs
                    there, nor for a worktree placed with --host (pinned), nor for a call with BOXD_STAY=1 (a script whose calls
                    must stay together sets it).
-                   A server that cannot be reached (ssh got no answer) ends the call with exit 255 and starts nothing; the
+                   A server that cannot be reached (ssh got no answer) ends the call with exit 255 and starts nothing (one that
+                   took the connection and did not answer is named overloaded: most often its boxes are short of memory); the
                    placement --host just made is undone, and a placed worktree is told which servers have room
   --pod <name>     use this box instead of the one derived from the worktree. For box gc the box belongs to the
                    worktree that made it, until that one is gone
@@ -520,6 +521,8 @@ export function source(flag, envHost, placed, reg) {
 }
 // "key=value" words of a `pod status` line.
 export const parseStatus = (line) => Object.fromEntries(line.trim().split("\t").filter((w) => w.includes("=")).map((w) => [w.slice(0, w.indexOf("=")), w.slice(w.indexOf("=") + 1)]));
+// Said for a stalled host: boxd's ssh server runs under the boxes' own memory limit, so boxes short of memory freeze it (15 Dec 2026).
+export const STALLED = "took the connection but did not answer (ssh timed out in the banner exchange): the host is overloaded, most often because its boxes are short of memory, which also stalls boxd's ssh server; try again in a few minutes";
 // The last line of a call that ends with exit 75: `box-refusal: ` and one JSON object. `waitable` is left out when it is not known.
 export const refusalLine = (hosts, text, waitable) => `box-refusal: ${JSON.stringify({ exit: NO_ROOM, ...(waitable === undefined ? {} : { waitable }), hosts, text })}`;
 const emitRefusal = (env, hosts, text, waitable) => {
@@ -717,17 +720,20 @@ export async function probe(name, env) {
     const r = await new Promise((resolve) => {
         // ConnectTimeout ends at the login: a host that falls asleep after it (7 Dec 2026) held every probe, and so `box hosts`
         // and the placement of a call, without end. The keepalive gives up on a silent host, the time limit (BOXD_PROBE_MS) on anything else.
-        const c = spawn("ssh", ["-o", `ConnectTimeout=${PROBE_SECONDS}`, "-o", "BatchMode=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", `boxd-${name}`, "pod status"], { stdio: ["ignore", "pipe", "ignore"], timeout: probeMs(env) });
-        let out = "";
+        const c = spawn("ssh", ["-o", `ConnectTimeout=${PROBE_SECONDS}`, "-o", "BatchMode=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", `boxd-${name}`, "pod status"], { stdio: ["ignore", "pipe", "pipe"], timeout: probeMs(env) });
+        let out = "", err = "";
         c.stdout.on("data", (d) => { out += d; });
-        c.on("error", () => resolve({ code: 255, out }));
-        c.on("close", (code) => resolve({ code: code ?? 255, out }));
+        c.stderr.on("data", (d) => { err += d; });
+        c.on("error", () => resolve({ code: 255, out, err }));
+        c.on("close", (code) => resolve({ code: code ?? 255, out, err }));
     });
     if (r.code === 0 && r.out.includes("version=")) {
         hostVersion.set(name, parseStatus(r.out).version ?? "");
         return { name, state: "awake", status: r.out.trim() };
     }
-    return { name, state: r.code === 125 ? "awake" : "unreachable" }; // 125: a server too old to know `pod status`
+    if (r.code === 125)
+        return { name, state: "awake" }; // 125: a server too old to know `pod status`
+    return { name, state: "unreachable", ...(/banner exchange/.test(r.err) ? { stalled: true } : {}) };
 }
 // The placement of a worktree: one line with a host name in its own git folder (a linked worktree has its own).
 // keepFirst (a choice): the first writer wins, a second call of the same worktree reads what won. Otherwise
@@ -782,6 +788,8 @@ async function hosts(args, env) {
     }
     for (const h of seen) {
         process.stdout.write(`${[h.name, wakeTarget(env, h.name) ? "sleeps" : "always on", h.state, h.status ?? "-"].join("\t")}\n`);
+        if (h.stalled)
+            process.stderr.write(`box hosts: ${h.name} ${STALLED}\n`);
     }
     return 0;
 }
@@ -2504,8 +2512,9 @@ export function main(args, env = process.env, inner) {
                 r = await attempt(name);
             }
             // Exit 255 from the sync means ssh itself failed: only then is the host asked once (a normal call pays no extra round trip).
-            if (r.stop && r.code === 255 && (await probe(name, env)).state === "unreachable") {
-                process.stderr.write(`box: ${name} is unreachable (ssh got no answer); nothing was started\n`);
+            const down = r.stop && r.code === 255 ? await probe(name, env) : undefined;
+            if (down?.state === "unreachable") {
+                process.stderr.write(down.stalled ? `box: ${name} ${STALLED}; nothing was started\n` : `box: ${name} is unreachable (ssh got no answer); nothing was started\n`);
                 if (src.how === "flag" || fresh) {
                     if (before === undefined || src.how === "choose")
                         rmSync(placedFile, { force: true });

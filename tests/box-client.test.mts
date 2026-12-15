@@ -12,7 +12,7 @@ import { TSC, NO_TSC } from "./tsc-rs.mts";
 
 const REPO = path.resolve(import.meta.dirname, "..");
 const TOOL = path.join(REPO, "client/box.mjs");
-const { plan, gitExactRules, BASE_FILTER, psTable, duration, runAge, lastLine, roomHint } = await import(TOOL);
+const { plan, gitExactRules, BASE_FILTER, psTable, duration, runAge, lastLine, roomHint, STALLED } = await import(TOOL);
 
 const root = mkdtempSync(path.join(tmpdir(), "box-client-"));
 // The real rsync, found before the fakes go first on PATH: dry runs and the equality test use it.
@@ -53,7 +53,7 @@ const psFake = `if [ -n "\${FAKE_PS_COUNT:-}" ]; then
 fi
 `;
 // With FAKE_HOSTS set (a folder), the fake ssh plays several build servers, one set of files per ssh alias:
-// <alias>.status is what `pod status` prints (absent: the host is unreachable, exit 255), <alias>.run.exit and
+// <alias>.status is what `pod status` prints (absent: the host is unreachable, exit 255; <alias>.banner: ssh connects but gets no greeting), <alias>.run.exit and
 // <alias>.run.err are the exit code and the stderr of `pod run`.
 // With FAKE_SHARDS set (a folder), box --shards runs against a fake host that works out its answers from the calls so far (the run ids are made by the
 // client): `pod report` lists every detached run started on that host, ended with the exit code in <box>.exit (default 0) and the log size of <box>.log,
@@ -92,7 +92,8 @@ fi
 if [ -n "\${FAKE_HOSTS:-}" ]; then
   for a; do case $a in boxd-*) h=$a; break;; esac; done
   case "$*" in
-    *" pod status") [ -f "$FAKE_HOSTS/$h.status" ] || exit 255
+    *" pod status") [ ! -f "$FAKE_HOSTS/$h.banner" ] || { echo "Connection timed out during banner exchange" >&2; exit 255; }   # <alias>.banner: up, its ssh server silent
+      [ -f "$FAKE_HOSTS/$h.status" ] || exit 255
       [ -z "\${FAKE_STATUS_HOLD:-}" ] || read -r _ < "$FAKE_STATUS_HOLD"
       echo x >> "$FAKE_HOSTS/$h.probes"; n=$(wc -l < "$FAKE_HOSTS/$h.probes" | tr -d ' ')
       if [ -f "$FAKE_HOSTS/$h.status.$n" ]; then cat "$FAKE_HOSTS/$h.status.$n"; else cat "$FAKE_HOSTS/$h.status"; fi; exit 0;;
@@ -1082,6 +1083,21 @@ test("--host on an unreachable host says so, exits 255 and leaves no placement",
   assert.ok(r.err.endsWith(DOWN("laptop")), r.err);
   assert.equal(rp.placed(), undefined);
   assert.equal(r.calls.filter((c) => c.includes(" pod run ")).length, 0);
+});
+
+// A host whose ssh server takes the connection and says nothing (15 Dec 2026: the laptop host's boxes were short of memory and boxd's
+// ssh server, under the same limit, stalled): the call and box hosts name the likely cause instead of a bare "unreachable".
+test("a host that takes the connection but does not answer is called overloaded, not off: the call and box hosts", () => {
+  const s = servers([{ name: "tower", status: FREE }, { name: "laptop" }]), rp = newRepo(); off(s, "laptop");
+  writeFileSync(path.join(s.fake, "boxd-laptop.banner"), "");
+  const r = go(rp, s, ["--host", "laptop", "true"]);
+  assert.equal(r.code, 255);
+  assert.ok(r.err.endsWith(`box: laptop ${STALLED}; nothing was started\n`), r.err);
+  assert.equal(r.calls.filter((c) => c.includes(" pod run ")).length, 0);
+  const h = go(rp, s, ["hosts"]);
+  assert.equal(h.code, 0, h.err);
+  assert.deepEqual(h.out.trimEnd().split("\n"), [`tower\talways on\tawake\t${FREE}`, "laptop\talways on\tunreachable\t-"]);
+  assert.equal(h.err, `box hosts: laptop ${STALLED}\n`);
 });
 
 test("--host on an unreachable host leaves a worktree placed on another host placed there", () => {

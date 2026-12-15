@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.109
+
+- **Callers are told when the boxes are short of memory.** On 15 Dec 2026 the boxes of the laptop host spent 82 % of five
+  minutes waiting for memory: a game in one box was killed, boxd's own ssh server (which runs under the same memory limit)
+  stopped answering, and nothing told anyone why. Now:
+  - a call that starts while every process of the boxes waited for memory at least 10 % of the last minute (`BOXD_STALL_PCT`)
+    gets `boxd-pod: this host's boxes are short of memory: ... (wait, or use another build server)` on standard error;
+  - while a command runs, the host looks every 15 seconds and writes a line with the time when the boxes become short of memory
+    (once per episode), and when the out-of-memory killer ends a process in the command's own box, at once instead of only
+    when the command ends. A foreground call gets it on standard error, a detached run in its log (`box runs`, `box log`),
+    always before its `EXIT` line;
+  - when a host takes the ssh connection but never answers, the client says the host is overloaded, most often because its
+    boxes are short of memory, instead of only "unreachable" (a call, and `box hosts`).
+
 ## 0.4.108
 
 - **A container box ignores the image's `ENTRYPOINT`.** A box is started as `<image> sleep infinity` so it stays up between calls. An

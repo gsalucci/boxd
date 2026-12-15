@@ -35,7 +35,8 @@ su builder -c 'cd /job/src && BOXD_PKG_WORK=/tmp/pkg BOXD_PACKAGES=boxd BOXD_SOU
 rm -rf /job/src/out && mkdir -p /job/src/out && cp /tmp/pkg/void-packages/hostdir/binpkgs/*.xbps /job/src/out/
 EOF
 git -C "$d" init -q && git -C "$d" add -A && git -C "$d" -c user.name=release -c user.email=release@localhost commit -qm "boxd $v"
-(cd "$d" && box --vm --image ghcr.io/void-linux/void-glibc:latest --ps-after 0 --pull out -- sh /job/src/run.sh)
+# --wait: the build takes a place in the waiting line; without it every retry lost to calls that wait (15 Dec 2026, three refusals in nine minutes)
+(cd "$d" && box --vm --wait --image ghcr.io/void-linux/void-glibc:latest --ps-after 0 --pull out -- sh /job/src/run.sh)
 ls "$d"/out/boxd-server-"$v"_*.xbps >/dev/null
 
 BOXD_BUILD_HOST='' BOXD_BUILD_OUT="$d/out" sh tools/sign-and-publish

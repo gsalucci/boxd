@@ -138,6 +138,10 @@ An exit 255 without those words is different: the connection may have broken whi
 Why: ssh failed. `box hosts` also says `unreachable` when ssh answered but the key was refused (the probe uses
 `BatchMode`). The host may be off, the address or port wrong, the build sshd stopped, or the key not allowed.
 
+When the words are `took the connection but did not answer (ssh timed out in the banner exchange)`, the host is up but too
+busy to greet: most often its boxes are short of memory, and boxd's own ssh server runs under the same memory limit, so it
+stalls with them. Wait a few minutes and try again; see [The boxes are short of memory](#the-boxes-are-short-of-memory).
+
 What to do: run `ssh boxd-<host> pod status` to see ssh's own message, then read
 [Ssh is refused](#ssh-is-refused-or-asks-for-a-password) and [The service](#the-service). A worktree placed on that host
 stays placed (its box and caches may be there); the call names the hosts that have room and the command that moves it.
@@ -206,6 +210,22 @@ What to do:
 - Old files the box still has are the reverse problem: `--clean` makes the source folder exactly the worktree. After a
   sync, `box: sync complete; <n> folders deleted here stay on the server because they hold files git ignores: ...` names
   folders that you deleted but whose ignored contents stay.
+
+## The boxes are short of memory
+
+You see, at the start of a call or while it runs (a detached run has it in its log, `box log <run>`):
+
+```
+boxd-pod: this host's boxes are short of memory: every process in them waited for memory <p> % of the last minute (the boxes use <used> of <max> MB); this command will be slow and the kernel may end a process of it (wait, or use another build server)
+boxd-pod: <HH:MM:SS> UTC this host's boxes are short of memory: every process in them waited for memory <p> % of the last minute (the boxes use <used> of <max> MB); this command is slowed and the kernel may end a process of it
+boxd-pod: <HH:MM:SS> UTC the out-of-memory killer ended <n> processes in box <box>; the box's limit is <mb> MB (kernel log: dmesg)
+```
+
+Why: the boxes of the host together reached their memory limit, so the kernel makes their processes wait while it frees
+memory, and may end one. boxd's own ssh server lives under the same limit, so calls to that host can also time out.
+
+What to do: wait for the other work to end, use another build server (`box hosts` shows each one's memory), or make your
+command use less memory. The last line names a process ended in your own box: see the next section.
 
 ## A run was killed for memory
 

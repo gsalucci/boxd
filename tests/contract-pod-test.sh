@@ -93,6 +93,8 @@ case $1 in
         [ -z "${FAKE_EXEC_CRASH:-}" ] || printf 'oom_kill %s\n' "$FAKE_EXEC_CRASH" > "$BOXD_CGROOT/boxd/memory.events"
         # FAKE_BOX_KILLS=<n>: the killer ended processes in the box's own group (box.scope, see boxkill) meanwhile, its counter then reads n
         [ -z "${FAKE_BOX_KILLS:-}" ] || printf 'oom_kill %s\n' "$FAKE_BOX_KILLS" > "$BOXD_CGROOT/box.scope/memory.events"
+        # FAKE_EXEC_SCRIPT=<file>: sourced here, a command that acts while the call runs (the memory watcher cases)
+        [ -z "${FAKE_EXEC_SCRIPT:-}" ] || . "$FAKE_EXEC_SCRIPT"
         exit "${FAKE_EXEC_EXIT:-0}" ;;
     unshare)   # the real one enters the account's user namespace, where every file of a box is removable (retention); pod forward runs
         # nsenter ... socat under it: that call is the relay. FAKE_FWD_PROBE=<.running file>: write whether an exclusive lock on it would be refused (a shared one is held)
@@ -1175,6 +1177,55 @@ eq "container, a box without a limit: the line names none" "0 boxd: the out-of-m
 eq "container, the counts did not move: no line" "0 " "$(boxkill running 0 2 2)"
 eq "container, a running box whose group could not be read before the command: no count, no line (not the kills of before)" "1 " "$(boxkill_unread)"
 eq "container, nothing killed in a box this call made: no extra podman call at the end" 0 "$(boxkill new 0 0 0 >/dev/null; grep -c 'State.Pid}} pod-' "$FAKE_LOG")"
+# Memory shortage told while it happens (15 Dec 2026, the laptop host: the boxes stalled 82 % of five minutes, a game in one box was
+# killed, boxd's own ssh server stopped answering, and no line said why). The build group's memory.pressure is faked; "full avg60" counts.
+press() { mkdir -p "$BOXD_CGROOT/boxd"; printf 'some avg10=0.00 avg60=%s avg300=0.00 total=1\nfull avg10=0.00 avg60=%s avg300=0.00 total=1\n' "$1" "$1" > "$BOXD_CGROOT/boxd/memory.pressure"; }
+short_at_start() { grep -c "^boxd-pod: this host's boxes are short of memory" "$T/e/err"; }
+untime() { sed -E 's/[0-9]{2}:[0-9]{2}:[0-9]{2} UTC/<T> UTC/'; }
+SHORT_START="boxd-pod: this host's boxes are short of memory: every process in them waited for memory 82 % of the last minute (the boxes use 4963 of 12288 MB); this command will be slow and the kernel may end a process of it (wait, or use another build server)"
+setup; press 82.40; echo $((4963 * 1048576)) > "$BOXD_CGROOT/boxd/memory.current"; echo $((12288 * 1048576)) > "$BOXD_CGROOT/boxd/memory.max"; pod "pod run $box -- $B64"
+eq "short of memory: a call is told at its start, with the stall and what the boxes use" "0 $SHORT_START" "$rc $(grep "short of memory" "$T/e/err")"
+setup; press 10.00; pod "pod run $box -- $B64"; eq "short of memory: 10 % of the last minute is enough; no use figures when unreadable" "1 boxd-pod: this host's boxes are short of memory: every process in them waited for memory 10 % of the last minute; this command will be slow and the kernel may end a process of it (wait, or use another build server)" "$(short_at_start) $(grep "short of memory" "$T/e/err")"
+setup; press 9.99; pod "pod run $box -- $B64"; eq "short of memory: under 10 % no line" 0 "$(short_at_start)"
+setup; pod "pod run $box -- $B64"; eq "short of memory: an unreadable pressure file, no line" 0 "$(short_at_start)"
+setup; press 82.40; pod "pod run $box --detach r1 -- $B64"; eq "short of memory: a detached run is told at its start too" 1 "$(short_at_start)"
+# While the command runs: a look every BOXD_MEM_POLL seconds; the fake command waits for the watcher's line (an event, not a clock).
+# BOXD_MEM_TICKS gets a line per look, so a step waits for two more looks before it changes the pressure again.
+cat > "$T/mw-lib.sh" <<EOF
+seen() { local i; for i in \$(seq 600); do [ "\$(grep -c "\$2" "\$1" 2>/dev/null)" -ge "\${3:-1}" ] && return 0; read -r -t 0.05 <>"$T/poll"; done; return 1; }
+looks2() { local n i; n=\$(( \$(wc -l < "$T/ticks") + 2 )); for i in \$(seq 600); do [ "\$(wc -l < "$T/ticks")" -ge "\$n" ] && return 0; read -r -t 0.05 <>"$T/poll"; done; return 1; }
+p() { printf 'some avg10=0.00 avg60=%s avg300=0.00 total=1\nfull avg10=0.00 avg60=%s avg300=0.00 total=1\n' "\$1" "\$1" > "$BOXD_CGROOT/boxd/memory.pressure"; }
+EOF
+mwcall() {   # mwcall <script body> [<run id>]: a call (detached with a run id) whose command runs the body; ticks reset
+    : > "$T/ticks"; printf '. %s\n%s\n' "$T/mw-lib.sh" "$1" > "$T/mw.sh"
+    CASE_ENV=(BOXD_MEM_POLL=0.05 BOXD_MEM_TICKS="$T/ticks" FAKE_EXEC_SCRIPT="$T/mw.sh" "${MW_ENV[@]}"); pod "pod run $box ${2:+--detach $2 }-- $B64"; CASE_ENV=()
+}
+MW_ENV=()
+setup; pod "pod run $box -- $B64"; press 82.40
+mwcall "seen \"$T/e/err\" 'UTC this host.s boxes are short'"
+eq "short of memory, foreground: the watcher tells the running command, with the time" "0 boxd-pod: <T> UTC this host's boxes are short of memory: every process in them waited for memory 82 % of the last minute; this command is slowed and the kernel may end a process of it" "$rc $(grep 'UTC this host' "$T/e/err" | untime)"
+# Said once per episode: a stall between half the threshold and the threshold does not re-arm it, one under half does.
+setup; pod "pod run $box -- $B64"; press 82.40
+mwcall "seen \"$T/e/err\" 'UTC this host.s boxes are short'; p 6.00; looks2; p 82.00; looks2; p 3.00; looks2; p 82.00; seen \"$T/e/err\" 'UTC this host.s boxes are short' 2; looks2"
+eq "short of memory, foreground: once per episode; 6 % keeps it said, 3 % re-arms it" 2 "$(grep -c 'UTC this host' "$T/e/err")"
+# The box's own kill count rises while the command runs: a line at once, the end note as before.
+setup; mkdir -p "$BOXD_CGROOT/boxd" "$BOXD_CGROOT/box.scope" "$T/e/proc/4242"; echo "0::/box.scope" > "$T/e/proc/4242/cgroup"
+printf 'oom_kill 3\n' > "$BOXD_CGROOT/boxd/memory.events"; echo $((6144 * 1048576)) > "$BOXD_CGROOT/box.scope/memory.max"; pod "pod run $box -- $B64"
+printf 'oom_kill 2\n' > "$BOXD_CGROOT/box.scope/memory.events"
+MW_ENV=(FAKE_CPID=4242 BOXD_PROC="$T/e/proc" FAKE_BOX_KILLS=7 FAKE_EXEC_CRASH=8)
+mwcall "seen \"$T/e/err\" 'UTC the out-of-memory killer'"; MW_ENV=()
+eq "box kills, foreground: the line while the command runs, then the end note" "boxd-pod: <T> UTC the out-of-memory killer ended 5 processes in box $box; the box's limit is 6144 MB (kernel log: dmesg)|boxd: the out-of-memory killer ended 5 processes in box $box during this command; the box's limit is 6144 MB (kernel log: dmesg)" "$(grep 'out-of-memory' "$T/e/err" | untime | paste -sd'|')"
+# A detached run: the line goes to its log, and EXIT stays the last line (a line after it would hide the exit code).
+setup; pod "pod run $box -- $B64"; press 82.40
+mwcall "seen \"$W/jobs/$box/runs/r2.log\" 'UTC this host.s boxes are short'" r2
+started r2
+eq "short of memory, detached: the run's log has the line and EXIT is still last" "1 EXIT 0" "$(grep -c 'UTC this host.s boxes are short' "$W/jobs/$box/runs/r2.log") $(tail -n 1 "$W/jobs/$box/runs/r2.log")"
+# The settings come from the settings file, which sets plain shell variables: the detached run's wrapper, a process of its own,
+# gets them passed (the threshold 5 here: 6 % would print nothing at the default 10).
+setup; pod "pod run $box -- $B64"; press 6.00; printf 'BOXD_STALL_PCT=5\nBOXD_MEM_POLL=0.05\n' > "$T/pod.conf"
+: > "$T/ticks"; printf '. %s\nseen "%s" "UTC this host.s boxes are short"\n' "$T/mw-lib.sh" "$W/jobs/$box/runs/r3.log" > "$T/mw.sh"
+CASE_ENV=(BOXD_CONF="$T/pod.conf" FAKE_EXEC_SCRIPT="$T/mw.sh"); pod "pod run $box --detach r3 -- $B64"; CASE_ENV=(); started r3
+eq "short of memory, detached: the threshold and the look interval of the settings file reach the run's watcher" "1 1 EXIT 0" "$(short_at_start) $(grep -c 'UTC this host.s boxes are short' "$W/jobs/$box/runs/r3.log") $(tail -n 1 "$W/jobs/$box/runs/r3.log")"
 # One line on standard error when a call makes the box, saying which account commands run as; none on a later call; nothing on standard output.
 setup; pod "pod run $box -- $B64"
 eq "a new container box says it runs commands as root" "boxd-pod: new container box $box: commands run as root; an ordinary account needs --user at creation" "$(grep '^boxd-pod: new ' "$T/e/err")"

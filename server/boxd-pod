@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.108
+VERSION=0.4.109
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -1273,6 +1273,44 @@ event_count() { [ -r "$1" ] && awk -v k="$2" '$1 == k && $2 ~ /^[0-9]+$/ { print
 # pid_group <pid>: the cgroup folder of that process, empty when not found. box_group <box>: of a container box's init process.
 pid_group() { local c; [[ $1 =~ ^[1-9][0-9]*$ ]] && c=$(sed -n 's/^0:://p' "$PROC/$1/cgroup" 2>/dev/null) && [ -n "$c" ] && echo "$CGROOT$c"; }
 box_group() { local p; p=$(podman container inspect --format '{{.State.Pid}}' "pod-$1" </dev/null 2>/dev/null); pid_group "${p%% *}"; }
+
+# Memory shortage, told while it happens (2026-12-15, the laptop host: for five minutes every process of the boxes waited for memory
+# 82 % of the time, a game in one box was killed, boxd's own ssh server, inside the same limit, stopped answering, and no line said why).
+# mem_full60: the whole percent of the last minute in which every process of the boxes waited for memory (the build group's
+# memory.pressure "full avg60"); fails when unreadable. mem_short: that percent, when it is BOXD_STALL_PCT (10) or more.
+mem_full60() { local p; p=$(awk '$1 == "full" { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { split($i, a, "="); print int(a[2]); exit } }' "$CGROUP/memory.pressure" 2>/dev/null); [[ $p =~ ^[0-9]+$ ]] && echo "$p"; }
+mem_short() { local p; p=$(mem_full60) && [ "$p" -ge "${BOXD_STALL_PCT:-10}" ] && echo "$p"; }
+# mem_use: " (the boxes use <MB> of <MB> MB)" from the build group, nothing when unreadable.
+mem_use() {
+    local c m
+    { c=$(<"$CGROUP/memory.current"); m=$(<"$CGROUP/memory.max"); } 2>/dev/null
+    [[ ${c:-} =~ ^[0-9]+$ ]] && [[ ${m:-} =~ ^[0-9]+$ ]] && echo " (the boxes use $((c / 1048576)) of $((m / 1048576)) MB)"
+}
+# mem_watch <box> <box group or empty> <its kills before, empty for a machine> <pid>: while <pid> lives, a look every BOXD_MEM_POLL
+# seconds (15), and one line on standard output, with the UTC time, when the boxes become short of memory (again only once the
+# stall fell below half the threshold) and when the box's own out-of-memory kill count rises. A detached run's log gets it, a
+# foreground call's standard error: the end note (ctr_end_note) says it only when the command ends. An empty group is looked up.
+# Stopped with TERM, it ends its sleep too: no process of the call outlives it, and the caller's standard error closes at once.
+mem_watch() {
+    local box=$1 g=$2 k=$3 n p m short= s=
+    trap 'kill "$s" 2>/dev/null; exit 0' TERM
+    while :; do
+        sleep "${BOXD_MEM_POLL:-15}" </dev/null >/dev/null 2>&1 & s=$!; wait "$s"
+        kill -0 "$4" 2>/dev/null || return 0
+        [ -z "${BOXD_MEM_TICKS:-}" ] || echo >> "$BOXD_MEM_TICKS"   # test hook: a line per look
+        if p=$(mem_full60) && [ "$p" -ge "${BOXD_STALL_PCT:-10}" ]; then
+            [ -n "$short" ] || echo "boxd-pod: $(date -u +%H:%M:%S) UTC this host's boxes are short of memory: every process in them waited for memory $p % of the last minute$(mem_use); this command is slowed and the kernel may end a process of it"
+            short=1
+        elif [ -z "$p" ] || [ $((p * 2)) -lt "${BOXD_STALL_PCT:-10}" ]; then short=
+        fi
+        [[ $k =~ ^[0-9]+$ ]] || continue
+        [ -n "$g" ] || g=$(box_group "$box") || continue
+        n=$(event_count "$g/memory.events" oom_kill); [[ $n =~ ^[0-9]+$ ]] && [ "$n" -gt "$k" ] || continue
+        m=$(cat "$g/memory.max" 2>/dev/null); [[ $m =~ ^[0-9]+$ ]] && m="; the box's limit is $((m / 1048576)) MB" || m=
+        echo "boxd-pod: $(date -u +%H:%M:%S) UTC the out-of-memory killer ended $((n - k)) process$([ $((n - k)) = 1 ] || echo es) in box $box$m (kernel log: dmesg)"
+        k=$n
+    done
+}
 # guest_read <box>: "<kill lines in the guest kernel's log (the engine's kernel has no oom_kill counter in /proc/vmstat, measured 2026-11-19)> <percent of /job in use>" read inside the running machine of the box, in one exec, plain sh
 # (a minimal image has no awk). Dashes when the machine is not running (a plain exec would start it again), the exec fails or takes over 10 s.
 # Not a call: no stamp, no call log line, no lock. The exec is the engine's own, as pod end's, with no input.
@@ -1867,6 +1905,8 @@ pod_run() {
         case $busy_k in 0) busy_who="no other box runs a command" ;; 1) busy_who="1 other box runs a command" ;; *) busy_who="$busy_k other boxes run commands" ;; esac
         echo "boxd-pod: this host is busy: load $busy_l1 on $(nproc) processors, $busy_who; this command will be slow (wait, or use another build server)" >&2
     fi
+    local short_p
+    short_p=$(mem_short) && echo "boxd-pod: this host's boxes are short of memory: every process in them waited for memory $short_p % of the last minute$(mem_use); this command will be slow and the kernel may end a process of it (wait, or use another build server)" >&2
 
     local -a eng
     [ -z "${SSH_TTY:-}" ] || tty=-t
@@ -1903,14 +1943,16 @@ pod_run() {
         # The wrapper's own words are fixed (with this script's functions for the note of a machine that ended); the client's
         # words travel as arguments only. The shared lock on .running tells reap this box is busy.
         # The event record (pod events) goes to $WORK/cache/events, which no mount of the box shows: the box folder is mounted whole.
-        BG=$bg BK0=$bk0 CGROOT=$CGROOT PROC=$PROC ROUTE=$ROUTE NETDIR=$NETDIR WORK=$WORK VM_LIMITS=$VM_LIMITS setsid bash -c "$(declare -f vm_alive oom_kills vm_end_note ctr_end_note pid_group box_group stall_counters pressure_ms event_count guest_read lim_mb size_lim events_snapshot events_write)"'
+        BG=$bg BK0=$bk0 BOXD_STALL_PCT=${BOXD_STALL_PCT:-10} BOXD_MEM_POLL=${BOXD_MEM_POLL:-15} CGROOT=$CGROOT PROC=$PROC ROUTE=$ROUTE NETDIR=$NETDIR WORK=$WORK VM_LIMITS=$VM_LIMITS setsid bash -c "$(declare -f vm_alive oom_kills vm_end_note ctr_end_note pid_group box_group stall_counters pressure_ms event_count guest_read lim_mb size_lim events_snapshot events_write mem_full60 mem_use mem_watch)"'
             j=$1; log=$2; CGROUP=$3; sb=$4; bx=$5; ev=$6; shift 6
             echo $$ > "${log%.log}.pid"
             k0=$(oom_kills)
             eg=container; [ -z "$sb" ] || eg=vm
             rm -f "$ev.end"; events_write "$ev.start" "$bx" "$eg"
+            ( exec 9>&- 8>&- 7>&- 6>&-; mem_watch "$bx" "$BG" "$BK0" $$ ) </dev/null >>"$log" 2>/dev/null & mw=$!
             boxd-keepawake flock -s "$j/.running" "$@" >>"$log" 2>&1
             rc=$?
+            kill "$mw" 2>/dev/null; wait "$mw" 2>/dev/null   # before the end lines: a line after EXIT would hide the exit code
             events_write "$ev.end" "$bx" "$eg"
             if [ -n "$sb" ]; then vm_end_note "$sb" "$bx" "$k0"; else ctr_end_note "$bx" "$k0" "$rc" "$BG" "$BK0"; fi >>"$log"
             touch "$j/.last-used"
@@ -1932,7 +1974,9 @@ pod_run() {
     # And the host stays awake for it: the call's own ssh connection does not count for the sleep module when it comes from an
     # address of BOXD_IDLE_IGNORE (a runner beside the dashboard), and a command that waits makes no load.
     if [ -r "${BOXD_KEEPAWAKE_LOCK:-/run/boxd-keepawake.lock}" ]; then exec 6<"${BOXD_KEEPAWAKE_LOCK:-/run/boxd-keepawake.lock}"; flock -s 6; fi
-    local k0; k0=$(oom_kills)
+    local k0 mw; k0=$(oom_kills)
+    # Told while the command runs, on its standard error (stopped before the end note).
+    ( exec 9>&- 8>&- 7>&- 6>&-; mem_watch "$box" "$bg" "$bk0" $$ ) </dev/null >&2 2>/dev/null & mw=$!
     if [ -n "$tty" ]; then   # on a terminal sshd hangs the session up and the engine follows it
         if [ -n "$vm" ]; then
             vmx exec $tty "${vu[@]}" "${ev[@]}" -w /job/src "$name" -- "${argv[@]}"
@@ -1980,11 +2024,13 @@ pod_run() {
             for n in $(seq 50); do kill -0 "$ep" 2>/dev/null || break; sleep 0.1; done
             kill -KILL "$ep" 2>/dev/null; wait "$ep" 2>/dev/null
             touch "$J/.last-used"
+            kill "$mw" 2>/dev/null
             echo "boxd-pod: the session that started the call is gone; the call was ended" >&2
             logcall 129 "session gone"
             exit 129
         fi
     fi
+    kill "$mw" 2>/dev/null; wait "$mw" 2>/dev/null
     if [ -n "$vm" ]; then vm_end_note "$name" "$box" "$k0"; else ctr_end_note "$box" "$k0" "$rc" "$bg" "$bk0"; fi >&2
     touch "$J/.last-used"
     logcall "$rc"
