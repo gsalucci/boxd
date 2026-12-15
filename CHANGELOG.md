@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.107
+
+- **`box --include` no longer follows links into other folders.** The walk of an included folder followed a link to a
+  folder, so a Wine prefix (`dosdevices/z: -> /`) made `box --include <prefix>` read the whole file system and fail with
+  `EACCES: permission denied, scandir '.../dosdevices/z:/root'` before anything was sent (15 Dec 2026). Now links stay
+  links: one inside the worktree is sent as a link, one that leaves it is not sent (as for every synced link), so the box
+  recreates it if it needs it. A test also fixes that a later sync without `--include` leaves an ignored folder the box
+  holds alone, and that `--clean` removes it.
+
+## 0.4.106
+
+- **`pod report` gives a running container box's peak memory.** The `mem_peak_mb` word of a `box` line was a dash for every
+  container box, so the peak of a container run could be read only from inside the box (`/sys/fs/cgroup/memory.peak`). On 15
+  Dec 2026 a game runtime being sized for a host asked for it. Now a running container box reports the `memory.peak` of its
+  cgroup in megabytes: the most it held since it started. A stopped box, an unreadable cgroup or a kernel without the file
+  (before 5.19) still shows a dash. Machines are unchanged.
+- **Documentation: a `--gpu` box may run its own Xorg on the card.** For GLX on the card, Xorg's `ModulePath` must name the
+  host's `/usr/lib/nvidia/xorg` first (measured on driver 595.112.07, RTX 2080, Ubuntu 22.04 image).
+
 ## 0.4.105
 
 - **Removing a box removes its image archive, and disk pressure removes the archives of removed boxes first.** A machine box

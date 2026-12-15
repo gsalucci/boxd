@@ -39,7 +39,7 @@ gpu_count() {
 }
 ROUTE=${BOXD_ROUTE:-/proc/net/route}   # test hooks: the routing table and the network interface folder `pod report` reads
 NETDIR=${BOXD_NET:-/sys/class/net}
-VERSION=0.4.105
+VERSION=0.4.107
 # Keys that may only read, one "<type> <key> [comment]" per line (view_only below); and the largest answer of pod calls and pod log.
 VIEW_KEYS=${BOXD_VIEW_KEYS:-/etc/boxd/view_keys}
 READ_MAX=${BOXD_READ_MAX:-1048576}
@@ -1207,16 +1207,18 @@ pod_end() {
 
 # Megabytes a running box uses, a dash when unreadable. Container: memory.current of the cgroup of its init process ($1 is
 # its pid); with "used" as $2 the figure of vm_mem instead (anonymous, shared and swapped, no file cache), which admission
-# counts. Machine: resident memory of its machine process.
+# counts; with "peak" its memory.peak, the most it held since it started (a dash before kernel 5.19). Machine: resident
+# memory of its machine process.
 ctr_mb() {
-    local c v k n anon="" shm="" swp=0
+    local c v k n anon="" shm="" swp=0 f=memory.current
     [[ ${1:-} =~ ^[1-9][0-9]*$ ]] && c=$(sed -n 's/^0:://p' "$PROC/$1/cgroup" 2>/dev/null) && [ -n "$c" ] || { echo -; return; }
     if [ "${2:-}" = used ]; then
         { while read -r k n; do case $k in anon) anon=$n ;; shmem) shm=$n ;; esac; done <"$CGROOT$c/memory.stat"; } 2>/dev/null
         [ -r "$CGROOT$c/memory.swap.current" ] && read -r swp <"$CGROOT$c/memory.swap.current"
         [[ $anon =~ ^[0-9]+$ && $shm =~ ^[0-9]+$ && $swp =~ ^[0-9]+$ ]] && echo $(((anon + shm + swp) / 1048576)) || echo -
     else
-        { v=$(<"$CGROOT$c/memory.current"); } 2>/dev/null && [[ $v =~ ^[0-9]+$ ]] && echo $((v / 1048576)) || echo -
+        [ "${2:-}" != peak ] || f=memory.peak
+        { v=$(<"$CGROOT$c/$f"); } 2>/dev/null && [[ $v =~ ^[0-9]+$ ]] && echo $((v / 1048576)) || echo -
     fi
 }
 vm_mb() {
@@ -1362,7 +1364,7 @@ pod_report() {
             lim=$(ctr_limit_mb)
             bl=$(podman container inspect --format '{{.State.Pid}} {{.Config.Labels}}' "pod-$box" 2>/dev/null)
             user=no; [[ $bl == *boxd.user:1* ]] && user=yes
-            [ "$state" != running ] || mem=$(ctr_mb "${bl%% *}")
+            [ "$state" != running ] || { mem=$(ctr_mb "${bl%% *}"); mpk=$(ctr_mb "${bl%% *}" peak); }
         fi
         # Busy while a run holds the box's .running lock (shared), tested without waiting, as reap does.
         busy=no; ! box_busy "$box" || busy=yes

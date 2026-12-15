@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const VERSION = "0.4.105";
+export const VERSION = "0.4.107";
 const BOX = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i;
@@ -326,9 +326,11 @@ export function gitExactRules(toplevel: string, include: string[] = []): string[
   const listed = gitFiles(toplevel);
   if (!listed) return [];
   const want = new Set(listed);
+  // Links stay links: readdirSync's own recursive walk follows a link to a folder (a Wine prefix's dosdevices/z: -> /).
+  const walk = (d: string): void => { for (const e of readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else want.add(path.relative(toplevel, f)); } };
   for (const p of include) {
     if (!statSync(path.join(toplevel, p)).isDirectory()) { want.add(p); continue; }
-    for (const e of readdirSync(path.join(toplevel, p), { recursive: true, withFileTypes: true })) if (!e.isDirectory()) want.add(path.relative(toplevel, path.join(e.parentPath, e.name)));
+    walk(path.join(toplevel, p));
   }
   const dry = spawnSync("rsync", ["-a", "-n", "--out-format=%n", ...BASE_FILTER, `${toplevel}/`, path.join(tmpdir(), `boxd-dry-run-${process.pid}-never-created/`)],
     { encoding: "utf8", maxBuffer: 1 << 28 });

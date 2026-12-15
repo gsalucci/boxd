@@ -1899,6 +1899,36 @@ test("--include sends the named ignored files and folders, and nothing else that
   assert.deepEqual(tree(src), [".gitignore", "a.txt", "cache/deep/x.bin", "run.log", "sub/j.log", "sub/k.txt"]);
 });
 
+// A Wine prefix holds dosdevices/z: -> /, and its walk used to follow it into folders the user cannot read (EACCES on
+// /root, 15 Dec 2026). The walk keeps links as links: one inside the folder is sent, one leaving it is skipped by --safe-links.
+test("--include does not follow links: a link to / is skipped, a link inside the folder is sent", () => {
+  const { r, src, env } = ignoringRepo("inc-links");
+  const out = path.join(root, "inc-links-outside"); mkdirSync(path.join(out, "locked"), { recursive: true }); chmodSync(path.join(out, "locked"), 0);
+  mkdirSync(path.join(r, "cache", "pfx", "drive_c"), { recursive: true }); mkdirSync(path.join(r, "cache", "pfx", "dosdevices"));
+  writeFileSync(path.join(r, "cache", "pfx", "drive_c", "f.txt"), "f");
+  symlinkSync("../drive_c", path.join(r, "cache", "pfx", "dosdevices", "c:")); symlinkSync(out, path.join(r, "cache", "pfx", "dosdevices", "z:"));
+  try {
+    const res = runBox(["--include", "cache/pfx", "true"], { cwd: r, env });
+    assert.equal(res.code, 0, res.err);
+    const files = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? files(path.join(d, e.name)) : e.isFile() ? [path.relative(src, path.join(d, e.name))] : []);
+    assert.deepEqual(files(src).sort(), [".gitignore", "a.txt", "cache/pfx/drive_c/f.txt", "sub/k.txt"]);
+    assert.equal(readlinkSync(path.join(src, "cache/pfx/dosdevices/c:")), "../drive_c");
+    assert.equal(existsSync(path.join(src, "cache/pfx/dosdevices/z:")), false);
+  } finally { chmodSync(path.join(out, "locked"), 0o755); }
+});
+
+test("a later sync without --include leaves an ignored folder the box holds alone; --clean removes it", () => {
+  const { r, src, env } = ignoringRepo("inc-later");
+  mkdirSync(path.join(r, "cache", "pfx"), { recursive: true }); writeFileSync(path.join(r, "cache", "pfx", "game.dat"), "local");
+  assert.equal(runBox(["--include", "cache/pfx", "true"], { cwd: r, env }).code, 0);
+  writeFileSync(path.join(src, "cache/pfx/game.dat"), "written in the box"); writeFileSync(path.join(src, "cache/pfx/marker"), "m");
+  assert.equal(runBox(["true"], { cwd: r, env }).code, 0);
+  assert.equal(readFileSync(path.join(src, "cache/pfx/game.dat"), "utf8"), "written in the box");
+  assert.equal(existsSync(path.join(src, "cache/pfx/marker")), true);
+  assert.equal(runBox(["--clean", "true"], { cwd: r, env }).code, 0);
+  assert.equal(existsSync(path.join(src, "cache/pfx")), false);
+});
+
 test("--include refuses a path outside the worktree, a missing one, and --no-sync", () => {
   const { r, env } = ignoringRepo("inc-bad");
   for (const [args, text] of [

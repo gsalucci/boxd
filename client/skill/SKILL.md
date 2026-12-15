@@ -118,8 +118,18 @@ a JSON object (`exit`, `waitable`, per host `host`, `state`, `reason` and the fi
   card (`box hosts` shows `gpus=<n>`). A host without one refuses with exit 125 (`--gpu: this host has no graphics
   card for boxes`); only when `box` is choosing among several hosts and none has a card: exit 75, `no graphics card`.
   Waiting helps in neither case. Drivers and `nvidia-smi` come from the host,
-  the CUDA toolkit, Vulkan loader or Mesa utilities belong in the image; headless only (Vulkan, EGL surfaceless;
-  no display server); every `--gpu` box shares the whole card. Both are kept once made; adding needs `--recreate`.
+  the CUDA toolkit, Vulkan loader or Mesa utilities belong in the image, never the NVIDIA driver packages; boxd starts
+  no display server (Vulkan, EGL surfaceless) and every `--gpu` box shares the whole card. A box may run its own: Xorg
+  with `Driver "nvidia"` starts on the card as container root with `-novtswitch` (no monitor: `Option
+  "AllowEmptyInitialConfiguration" "True"`, `"UseDisplayDevice" "None"`, a `Virtual` size), and Vulkan presents to it or
+  to Xvfb. For GLX on the card the configuration also needs `Section "Files"` with `ModulePath "/usr/lib/nvidia/xorg"`
+  before the image's own (`/usr/lib/xorg/modules` on Debian); without it Xorg logs `Failed to load module
+  "glxserver_nvidia"` and GLX is llvmpipe. Vulkan also needs libglvnd's `libEGL.so.1`, libX11 and
+  libXext in the image (Debian: `libvulkan1 libegl1 libx11-6 libxext6`; nix: `libglvnd.out`, `xorg.libX11.out`,
+  `xorg.libXext.out` and `/usr/lib` on `LD_LIBRARY_PATH`, with `VK_ICD_FILENAMES=/etc/vulkan/icd.d/nvidia_icd.json`).
+  Without them the loader says `Could not get 'vkCreateInstance' via 'vk_icdGetInstanceProcAddr'` or shows only llvmpipe;
+  a recent `vulkaninfo` may still abort on `VK_KHR_display` with the card working, so judge by the program's own
+  device list. Both are kept once made; adding needs `--recreate`.
 - Credential for the command: `box --env NAME <command...>` (repeatable, names ending in `_TOKEN`, `_KEY`, `_SECRET` or
   `_PASSWORD`) hands the variable from your environment to the command, foreground and `--detach`. Never put a credential
   in the command text or the worktree: the server's call log keeps the first 200 characters of every command.
@@ -129,7 +139,8 @@ a JSON object (`exit`, `waitable`, per host `host`, `state`, `reason` and the fi
 - The sync sends what git counts as the worktree: tracked and untracked files minus ignored ones, and the files of
   checked-out submodules (by their own ignore rules). A submodule not checked out arrives as an empty folder: run
   `git submodule update --init` first. `.git` is not sent. An ignored file you need in the box: `--include <path>`
-  (repeatable). Ignored files a run made in the box stay between calls; `--clean` deletes them first (for measurements).
+  (repeatable; links stay links, and one that leaves the worktree, as a Wine prefix's `dosdevices/z: -> /`, is not sent:
+  recreate it in the box). Ignored files a run made in the box stay between calls; `--clean` deletes them first (for measurements).
   Every call except `--no-sync` makes `/job/src` match your worktree and deletes any other file there.
 - Needs git data: `--git` makes `/job/src` a repository at your commit (same hash, one commit, detached; uncommitted
   work shows as changes; a file new and uncommitted is untracked there, so a test that reads the tracked file list can
