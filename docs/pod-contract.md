@@ -194,7 +194,9 @@ and `all`, and counts 1); no file, an unreadable file or no such kind is 0. That
 of the `host` line of `pod report`. The specification is written by `nvidia-ctk cdi generate` to `/var/run/cdi/nvidia.yaml`,
 as root, by the build sshd's start (`server/sv/boxd-sshd/run`, at every start of the service) and by `boxd-setup`, when the
 NVIDIA driver answers `nvidia-smi -L` and `nvidia-ctk` exists; `/var/run` is emptied at boot, so a driver update followed by
-a reboot gets a fresh file by itself. A file in `/etc/cdi` that already declares `nvidia.com/gpu` (the administrator's own)
+a reboot gets a fresh file by itself. Before writing it, both run `nvidia-ctk system create-device-nodes --control-devices`
+(a failure there is ignored): the specification lists only the device files that exist, and after a boot nothing makes
+`/dev/nvidia-modeset`, which a box that runs Xorg on the card needs, until a program asks for it. A file in `/etc/cdi` that already declares `nvidia.com/gpu` (the administrator's own)
 wins: nothing is generated then, and the generated file is removed (two files with the same device names clash). When
 `nvidia-smi -L` fails or a tool is missing, the generated file is removed, so a card that was taken out is not announced.
 `boxd-setup` installs no driver: the NVIDIA driver and nvidia-container-toolkit are the administrator's step. Without `--gpu` a box has no

@@ -176,7 +176,9 @@ else
     if grep -qs '^[[:space:]]*"\{0,1\}kind"\{0,1\}:[[:space:]]*"\{0,1\}nvidia\.com/gpu' /etc/cdi/*.yaml /etc/cdi/*.yml /etc/cdi/*.json 2>/dev/null; then
         rm -f "$CDI_FILE"
         ok=1
-    elif mkdir -p /var/run/cdi && nvidia-ctk cdi generate --output="$CDI_FILE" >/dev/null 2>&1; then
+    # The control device files first (nvidia-modeset is not made at boot): the specification lists only the files that exist.
+    elif mkdir -p /var/run/cdi && { nvidia-ctk system create-device-nodes --control-devices >/dev/null 2>&1 || :; } &&
+        nvidia-ctk cdi generate --output="$CDI_FILE" >/dev/null 2>&1; then
         chmod 644 "$CDI_FILE"
         ok=1
     else

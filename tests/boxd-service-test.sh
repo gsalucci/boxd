@@ -255,6 +255,7 @@ eq "both units name the manager" 2 "$(grep -c '^Environment=BOXD_MANAGER=systemd
 cat > "$T/bin/fake-ctk" <<EOF2
 #!/bin/sh
 echo "ctk \$*" >> "$T/calls"
+[ "\$1 \$2" != "system create-device-nodes" ] || { echo "nodes chatter"; exit "\${FAKE_NODES_EXIT:-0}"; }
 [ "\${FAKE_CTK_EXIT:-0}" = 0 ] || { echo "ctk chatter on stdout"; echo "ctk chatter on stderr" >&2; exit "\$FAKE_CTK_EXIT"; }
 printf 'kind: nvidia.com/gpu\ndevices:\n  - name: "0"\n' > "\${3#--output=}"
 echo "ctk chatter on stdout"
@@ -272,7 +273,7 @@ gpufresh() { fresh; mkdir -p "$T/cg/boxd/sshd"; rm -rf "$T/cdi-run" "$T/cdi-admi
 CDI=$T/cdi-run/nvidia.yaml
 gpufresh; out=$(sh "$SV/boxd-sshd/run" 2>&1)
 eq "gpu: with the tools and a card the specification is written" "kind: nvidia.com/gpu" "$(head -n 1 "$CDI" 2>/dev/null)"
-eq "gpu: it asks for the file by --output, and the chatter of the tool is not in the service log" "ctk cdi generate --output=$CDI|0" "$(calls | tr '|' '\n' | grep '^ctk'|paste -sd'|')|$(grep -c 'chatter' <<<"$out")"
+eq "gpu: it makes the control device files first (nvidia-modeset), asks for the file by --output, and the chatter of the tool is not in the service log" "ctk system create-device-nodes --control-devices|ctk cdi generate --output=$CDI|0" "$(calls | tr '|' '\n' | grep '^ctk'|paste -sd'|')|$(grep -c 'chatter' <<<"$out")"
 eq "gpu: the sshd still starts" 1 "$(calls | tr '|' '\n' | grep -c '^sshd')"
 FAKE_SMI_EXIT=1 sh "$SV/boxd-sshd/run" >/dev/null 2>&1
 eq "gpu: nvidia-smi -L failing removes the file (a card that was taken out is not announced)" no "$([ -e "$CDI" ] && echo yes || echo no)"
@@ -291,6 +292,8 @@ gpufresh; mkdir -p "$T/cdi-run"; echo old > "$CDI"; export BOXD_NVIDIA_SMI="$T/b
 eq "gpu: the tools gone (driver removed) takes the old file away" no "$([ -e "$CDI" ] && echo yes || echo no)"
 gpufresh; FAKE_CTK_EXIT=3 sh "$SV/boxd-sshd/run" >/dev/null 2>&1
 eq "gpu: a failing generation leaves no file, and the sshd starts" "no 1" "$([ -e "$CDI" ] && echo yes || echo no) $(calls | tr '|' '\n' | grep -c '^sshd')"
+gpufresh; FAKE_NODES_EXIT=1 sh "$SV/boxd-sshd/run" >/dev/null 2>&1
+eq "gpu: device files that cannot be made do not stop the file or the service" "yes 1" "$([ -e "$CDI" ] && echo yes || echo no) $(calls | tr '|' '\n' | grep -c '^sshd')"
 gpufresh; echo "no" > "$T/blocker"; BOXD_CDI_RUN_DIR="$T/blocker/sub" sh "$SV/boxd-sshd/run" >/dev/null 2>&1
 eq "gpu: a folder that cannot be made does not stop the service" 1 "$(calls | tr '|' '\n' | grep -c '^sshd')"
 unset BOXD_CGROOT BOXD_MEMINFO BOXD_SWAPS

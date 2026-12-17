@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.110
+
+- **A `--gpu` box gets `/dev/nvidia-modeset` after a reboot too.** The card file that tells boxes which device files they get
+  (`/var/run/cdi/nvidia.yaml`) lists only the files that exist when it is written. After a reboot nothing creates
+  `/dev/nvidia-modeset` until a program asks for it. On 16 Dec 2026 a build server came back with a new card and its boxes had
+  no `/dev/nvidia-modeset`, which a box running Xorg on the card needs. The service start and `boxd-setup` now run
+  `nvidia-ctk system create-device-nodes --control-devices` first. A failure there is ignored: the file is still written
+  and the service still starts.
+
 ## 0.4.109
 
 - **Callers are told when the boxes are short of memory.** On 15 Dec 2026 the boxes of the laptop host spent 82 % of five
