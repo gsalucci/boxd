@@ -1194,7 +1194,9 @@ setup; press 82.40; pod "pod run $box --detach r1 -- $B64"; eq "short of memory:
 cat > "$T/mw-lib.sh" <<EOF
 seen() { local i; for i in \$(seq 600); do [ "\$(grep -c "\$2" "\$1" 2>/dev/null)" -ge "\${3:-1}" ] && return 0; read -r -t 0.05 <>"$T/poll"; done; return 1; }
 looks2() { local n i; n=\$(( \$(wc -l < "$T/ticks") + 2 )); for i in \$(seq 600); do [ "\$(wc -l < "$T/ticks")" -ge "\$n" ] && return 0; read -r -t 0.05 <>"$T/poll"; done; return 1; }
-p() { printf 'some avg10=0.00 avg60=%s avg300=0.00 total=1\nfull avg10=0.00 avg60=%s avg300=0.00 total=1\n' "\$1" "\$1" > "$BOXD_CGROOT/boxd/memory.pressure"; }
+# Written aside, then renamed: the watcher reads while the command writes, and a half-written file reads as "no number", which
+# re-arms the line (a third line on a slow machine, GitHub run 50003908174). The kernel's own file is never half-written.
+p() { printf 'some avg10=0.00 avg60=%s avg300=0.00 total=1\nfull avg10=0.00 avg60=%s avg300=0.00 total=1\n' "\$1" "\$1" > "$BOXD_CGROOT/boxd/memory.pressure.new" && mv "$BOXD_CGROOT/boxd/memory.pressure.new" "$BOXD_CGROOT/boxd/memory.pressure"; }
 EOF
 mwcall() {   # mwcall <script body> [<run id>]: a call (detached with a run id) whose command runs the body; ticks reset
     : > "$T/ticks"; printf '. %s\n%s\n' "$T/mw-lib.sh" "$1" > "$T/mw.sh"

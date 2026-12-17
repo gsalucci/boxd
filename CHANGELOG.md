@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.111
+
+- **No change to boxd itself: a test of 0.4.109 fixed.** The test that the "short of memory" line is said once per stall
+  rewrote its fake pressure file in place. On a slow machine the watcher could read it half-written, find no number, and say the
+  line a third time; the release workflow of 0.4.110 failed on that. The test now writes the file aside and renames it, as the
+  kernel's own file is never half-written. 0.4.110 is otherwise the same release.
+
 ## 0.4.110
 
 - **A `--gpu` box gets `/dev/nvidia-modeset` after a reboot too.** The card file that tells boxes which device files they get
